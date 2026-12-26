@@ -978,6 +978,20 @@
           {{/isPs5}}
         </div>
         <div class="library-actions">
+          {{#isPs5}}
+          <label for="coverPlatformFilter" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:.85rem">
+            Cover platform
+            <select id="coverPlatformFilter" aria-label="Platform for cover downloads" class="form-select form-select-sm" style="width:auto;min-width:115px;background-color:#17253b;color:#f8fafc;border-color:rgba(255,255,255,.25)">
+              <option value="all">All</option>
+              <option value="ps1">PS1</option>
+              <option value="ps2">PS2</option>
+              <option value="ps4">PS4</option>
+              <option value="ps5">PS5</option>
+              <option value="switch">Switch</option>
+              <option value="retro">Retro</option>
+            </select>
+          </label>
+          {{/isPs5}}
           <label class="debug-live-toggle" for="liveCoverDebug">
             <input type="checkbox" id="liveCoverDebug">
             <span>Live debug</span>
@@ -1264,11 +1278,13 @@
         }
 
         function getCoverDownloadUrl() {
-          return '/api/covers/download-missing?console=' + encodeURIComponent(consoleConfig.type || 'ps4');
+          var selected = document.getElementById('coverPlatformFilter');
+          return '/api/covers/download-missing?console=' + encodeURIComponent(consoleConfig.type || 'ps4') + '&platform=' + encodeURIComponent(selected ? selected.value : 'all');
         }
 
         function getCoverDownloadStreamUrl() {
-          return '/api/covers/download-missing/stream?console=' + encodeURIComponent(consoleConfig.type || 'ps4');
+          var selected = document.getElementById('coverPlatformFilter');
+          return '/api/covers/download-missing/stream?console=' + encodeURIComponent(consoleConfig.type || 'ps4') + '&platform=' + encodeURIComponent(selected ? selected.value : 'all');
         }
 
         function getEnabledPlatformFilters() {
@@ -2160,11 +2176,13 @@
       }
 
       function getCoverDownloadUrl() {
-        return '/api/covers/download-missing?console=' + encodeURIComponent(getActiveConsoleType());
+        var selected = document.getElementById('coverPlatformFilter');
+        return '/api/covers/download-missing?console=' + encodeURIComponent(getActiveConsoleType()) + '&platform=' + encodeURIComponent(selected ? selected.value : 'all');
       }
 
       function getCoverDownloadStreamUrl() {
-        return '/api/covers/download-missing/stream?console=' + encodeURIComponent(getActiveConsoleType());
+        var selected = document.getElementById('coverPlatformFilter');
+        return '/api/covers/download-missing/stream?console=' + encodeURIComponent(getActiveConsoleType()) + '&platform=' + encodeURIComponent(selected ? selected.value : 'all');
       }
 
 

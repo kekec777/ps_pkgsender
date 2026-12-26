@@ -98,7 +98,7 @@ const ps5UploadWebUrl = String(process.env.PS5UPLOAD_WEB_URL || `http://${localI
 const ps5UploadInternalUrl = String(process.env.PS5UPLOAD_INTERNAL_URL || `http://127.0.0.1:${ps5UploadPort}`).replace(/\/$/, '');
 const ps5UploadPkgHostIp = process.env.PS5UPLOAD_PKG_HOST_IP || localIp;
 const ps5InstallMode = String(process.env.PS5_INSTALL_MODE || 'ps5upload').toLowerCase();
-const ps5UploadRuntimePort = Number.parseInt(process.env.PS5UPLOAD_RUNTIME_PORT || '9113', 10);
+const ps5UploadRuntimePort = Number.parseInt(process.env.PS5UPLOAD_RUNTIME_PORT || '9120', 10);
 const ps5UploadInstallPollMs = Number.parseInt(process.env.PS5UPLOAD_INSTALL_POLL_MS || '2500', 10);
 const ps5UploadInstallTimeoutMs = Number.parseInt(process.env.PS5UPLOAD_INSTALL_TIMEOUT_MS || String(12 * 60 * 60 * 1000), 10);
 
@@ -128,6 +128,8 @@ const ps5HomebrewAppsDir = path.join(ps5HomebrewDir, 'apps');
 const ps5HomebrewTmpDir = path.join(ps5HomebrewDir, 'tmp');
 const ps5FtpPort = Number.parseInt(process.env.PS5_FTP_PORT || '1337', 10);
 const ps5HomebrewRemoteRoot = process.env.PS5_HOMEBREW_REMOTE_ROOT || '/data/homebrew';
+const ps5HomebrewSourcesFile = path.join(ps5HomebrewDir, '.homebrew-sources.json');
+const homebrewReleaseCache = new Map();
 const ps5HomebrewDeployMethod = String(process.env.PS5_HOMEBREW_DEPLOY_METHOD || 'ps5upload').toLowerCase();
 const ps5PayloadManagerPort = Number.parseInt(process.env.PS5_PAYLOAD_MANAGER_PORT || '8084', 10);
 const ps5PayloadManagerRemoteDir = process.env.PS5_PAYLOAD_MANAGER_REMOTE_DIR || '/data/pldmgr/payloads';
@@ -146,6 +148,13 @@ const coverSearchRegions = (process.env.COVER_SEARCH_REGIONS || process.env.COVE
   .map((item) => item.trim())
   .filter(Boolean);
 const coverEnableOrbisPatches = String(process.env.COVER_ENABLE_ORBISPATCHES || 'true').toLowerCase() === 'true';
+// Multiplatform cover sources. Libretro needs no key; SteamGridDB uses your own API key.
+const coverLibretroEnabled = String(process.env.COVER_LIBRETRO_ENABLED || 'true').toLowerCase() !== 'false';
+const coverLibretroTimeoutMs = Number.parseInt(process.env.COVER_LIBRETRO_TIMEOUT_MS || '15000', 10);
+const coverLibretroBaseUrl = 'https://thumbnails.libretro.com';
+const coverSteamGridDbApiKey = String(process.env.STEAMGRIDDB_API_KEY || process.env.COVER_STEAMGRIDDB_API_KEY || '').trim();
+const coverLibretroIndexCache = new Map();
+const coverSteamGridDbCache = new Map();
 
 function encodePublicImageUrl(folder, filename) {
   return `/public/${encodeURIComponent(folder)}/${String(filename)
@@ -339,6 +348,22 @@ function imageExistsWithLegacyAlias(targetDir, filename) {
   const legacyName = `${safeFileBase(parsed.name)}${parsed.ext || '.jpg'}`;
 
   return fs.existsSync(path.join(targetDir, legacyName));
+}
+
+function resolveExistingCoverFilename(targetDir, suggestedFilename) {
+  const parsed = path.parse(String(suggestedFilename || 'cover.jpg'));
+  const extensions = Array.from(new Set([parsed.ext.toLowerCase() || '.jpg', '.jpg', '.jpeg', '.png', '.webp']));
+
+  for (const extension of extensions) {
+    const candidate = `${parsed.name}${extension}`;
+    if (imageExistsWithLegacyAlias(targetDir, candidate)) return candidate;
+  }
+
+  return suggestedFilename;
+}
+
+function getCoverImageNameForFile(filepath) {
+  return resolveExistingCoverFilename(coverImagesPath, `${path.parse(filepath).name}.jpg`);
 }
 
 
@@ -739,17 +764,323 @@ app.get('/ps5/homebrew', (req, res) => {
   res.type('html').send(renderPs5HomebrewPage());
 });
 
-app.get('/api/ps5/homebrew/apps', (req, res) => {
+app.get('/api/ps5/homebrew/apps', async (req, res) => {
   try {
-    res.json({
-      ok: true,
-      homebrewDir: ps5HomebrewDir,
-      remoteRoot: ps5HomebrewRemoteRoot,
-      ftpPort: ps5FtpPort,
-      apps: getPs5HomebrewApps()
-    });
+    const addr = getPs5RemoteHost({ host: req.query.host });
+    const remoteRoot = ps5HomebrewRemoteRoot;
+    const listing = await ps5UploadListDir(addr, remoteRoot, { limit: 10000 });
+    const sources = readHomebrewSources();
+    const local = getPs5HomebrewApps();
+    const localByName = new Map(local.map((item) => [item.name.toLowerCase(), item]));
+    const merged = new Map();
+    for (const entry of listing.entries) {
+      if (!entry.name || entry.name === '.' || entry.name === '..') continue;
+      if (!entry.path.startsWith(remoteRoot.replace(/\/+$/, '') + '/')) continue;
+      // Only direct children are apps, not contents of their directories.
+      if (path.posix.dirname(entry.path) !== remoteRoot.replace(/\/+$/, '')) continue;
+      const name = entry.name;
+      // Show every direct child, including names with characters we cannot safely update.
+      const idMatch = name.match(/PPSA\d{5}/i);
+      merged.set(name.toLowerCase(), {
+        name, titleId: idMatch ? idMatch[0].toUpperCase() : '',
+        titleName: readLocalHomebrewTitle(name),
+        installed: true, isDir: entry.isDir, remotePath: entry.path,
+        remoteSizeLabel: entry.sizeLabel, remoteModifiedAt: entry.modifiedAt,
+        local: localByName.has(name.toLowerCase()),
+        localInfo: localByName.get(name.toLowerCase()) || null,
+        source: sources[name] || null
+      });
+    }
+    for (const item of local) {
+      if (merged.has(item.name.toLowerCase())) continue;
+      merged.set(item.name.toLowerCase(), {
+        name: item.name, titleId: item.titleId, titleName: item.titleName || '', installed: false, isDir: true,
+        remotePath: remoteRoot.replace(/\/+$/, '') + '/' + item.name,
+        local: true, localInfo: item, source: sources[item.name] || null
+      });
+    }
+    res.json({ ok: true, remoteRoot, addr, apps: [...merged.values()].sort((a,b) => a.name.localeCompare(b.name)) });
   } catch (error) {
-    res.status(500).json({ ok: false, message: error.message });
+    res.status(502).json({ ok: false, message: 'Cannot read PS5 ' + ps5HomebrewRemoteRoot + ': ' + error.message });
+  }
+});
+
+// Fetch the installed application's display title from sce_sys/param.json.
+app.get('/api/ps5/homebrew/apps/:folder/title', async (req, res) => {
+  try {
+    const name = ensureSimpleHomebrewName(req.params.folder);
+    const addr = getPs5RemoteHost({ host: req.query.host });
+    const info = await readPs5HomebrewTitle(name, addr);
+    res.json({ ok: true, name, ...info });
+  } catch (error) {
+    res.status(400).json({ ok: false, message: error.message });
+  }
+});
+
+// Asynchronous directory downloads avoid reverse-proxy HTTP timeouts.
+const homebrewReverseJobs = new Map();
+// Whole-library reverse sync. Runs serially to avoid overloading the console.
+// This does not delete anything on the PS5 or locally.
+const homebrewBulkJobs = new Map();
+let activeHomebrewBulkJobId = null;
+app.post('/api/ps5/homebrew/sync-from-all', express.json(), async (req, res) => {
+  try {
+    if (activeHomebrewBulkJobId && homebrewBulkJobs.get(activeHomebrewBulkJobId)?.state === 'running') {
+      return res.status(409).json({ ok: false, message: 'A whole-library Sync from PS5 is already running.' });
+    }
+    if ([...homebrewReverseJobs.values()].some((job) => job.state === 'running')) {
+      return res.status(409).json({ ok: false, message: 'A homebrew download is already running. Finish it before starting whole-library sync.' });
+    }
+    const addr = getPs5RemoteHost({ host: req.body?.host });
+    const overwrite = req.body?.overwrite === true;
+    // Validate PS5 inventory before acknowledging the job.
+    const root = normalizeRemoteFsPath(ps5HomebrewRemoteRoot);
+    const listing = await ps5UploadListDir(addr, root, { limit: 10000 });
+    const folders = [...new Set(listing.entries.filter((entry) =>
+      entry.isDir && entry.name && entry.name !== '.' && entry.name !== '..' &&
+      path.posix.dirname(entry.path) === root &&
+      /^[a-zA-Z0-9._ -]{1,180}$/.test(entry.name) &&
+      entry.name !== '.' && entry.name !== '..'
+    ).map((entry) => entry.name))].sort((a, b) => a.localeCompare(b));
+    if (!folders.length) return res.status(404).json({ ok: false, message: 'No homebrew folders were detected in ' + root });
+    const jobId = crypto.randomUUID();
+    const job = {
+      id: jobId, state: 'running', message: 'Preparing homebrew sync...',
+      total: folders.length, processed: 0, downloaded: 0, skipped: 0, failed: 0,
+      current: '', overwrite, failures: [], startedAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+    };
+    homebrewBulkJobs.set(jobId, job);
+    activeHomebrewBulkJobId = jobId;
+    res.json({ ok: true, jobId, total: folders.length, message: job.message });
+    (async () => {
+      try {
+        for (const folder of folders) {
+          job.current = folder;
+          job.message = `Processing ${job.processed + 1}/${job.total}: ${folder}`;
+          job.updatedAt = new Date().toISOString();
+          try {
+            // Avoid overwriting a local copy unless explicitly selected.
+            const dest = resolvePs5HomebrewAppPath(folder);
+            if (!overwrite && fs.existsSync(dest)) {
+              job.skipped++;
+            } else {
+              // Reuses validated single-homebrew sync, staging, backup and atomic promotion.
+              await syncPs5HomebrewFromConsole(folder, addr);
+              job.downloaded++;
+            }
+          } catch (error) {
+            job.failed++;
+            job.failures.push({ folder, message: String(error.message || error).slice(0, 400) });
+          }
+          job.processed++;
+          job.updatedAt = new Date().toISOString();
+        }
+        job.state = job.failed ? 'completed-with-errors' : 'completed';
+        job.message = `Sync finished: ${job.downloaded} downloaded, ${job.skipped} skipped, ${job.failed} failed (${job.total} PS5 folders).`;
+      } catch (error) {
+        job.state = 'error'; job.message = String(error.message || error);
+      } finally {
+        job.current = '';
+        job.updatedAt = new Date().toISOString();
+        if (activeHomebrewBulkJobId === jobId) activeHomebrewBulkJobId = null;
+      }
+    })().catch((error) => {
+      job.state = 'error'; job.message = String(error.message || error); job.updatedAt = new Date().toISOString();
+      if (activeHomebrewBulkJobId === jobId) activeHomebrewBulkJobId = null;
+    });
+    if (homebrewBulkJobs.size > 40) {
+      for (const [id, old] of homebrewBulkJobs) {
+        if (old.state !== 'running' && id !== jobId) homebrewBulkJobs.delete(id);
+        if (homebrewBulkJobs.size <= 25) break;
+      }
+    }
+  } catch (error) {
+    res.status(400).json({ ok: false, message: error.message });
+  }
+});
+app.get('/api/ps5/homebrew/sync-from-all/status', (req, res) => {
+  const job = homebrewBulkJobs.get(String(req.query.jobId || ''));
+  if (!job) return res.status(404).json({ ok: false, message: 'Bulk sync job not found (the server may have restarted).' });
+  res.json({ ok: true, ...job });
+});
+
+app.post('/api/ps5/homebrew/apps/:folder/sync-from', express.json(), (req, res) => {
+  try {
+    const name = ensureSimpleHomebrewName(req.params.folder);
+    const addr = getPs5RemoteHost({ host: req.body?.host });
+    for (const job of homebrewReverseJobs.values()) {
+      if (job.name === name && job.state === 'running') return res.status(409).json({ ok: false, message: 'A Sync from PS5 download is already running for ' + name });
+    }
+    const jobId = crypto.randomUUID();
+    const job = { name, state: 'running', message: 'Downloading files from PS5...', startedAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    homebrewReverseJobs.set(jobId, job);
+    res.json({ ok: true, jobId, message: job.message });
+    syncPs5HomebrewFromConsole(name, addr)
+      .then((result) => Object.assign(job, { ...result, state: 'completed', updatedAt: new Date().toISOString() }))
+      .catch((error) => Object.assign(job, { state: 'error', message: error.message, updatedAt: new Date().toISOString() }));
+    // Avoid unbounded in-memory status retention.
+    if (homebrewReverseJobs.size > 100) {
+      for (const [id, value] of homebrewReverseJobs) {
+        if (value.state !== 'running') { homebrewReverseJobs.delete(id); if (homebrewReverseJobs.size <= 80) break; }
+      }
+    }
+  } catch (error) { res.status(400).json({ ok: false, message: error.message }); }
+});
+app.get('/api/ps5/homebrew/apps/:folder/sync-from/status', (req, res) => {
+  try {
+    const name = ensureSimpleHomebrewName(req.params.folder);
+    const job = homebrewReverseJobs.get(String(req.query.jobId || ''));
+    if (!job || job.name !== name) return res.status(404).json({ ok: false, message: 'Download status not found (the server may have restarted).' });
+    res.json({ ok: true, ...job });
+  } catch (error) { res.status(400).json({ ok: false, message: error.message }); }
+});
+
+app.post('/api/ps5/homebrew/apps/:folder/source', express.json(), (req, res) => {
+  try {
+    const name = ensureSimpleHomebrewName(req.params.folder);
+    const repo = validatePayloadRepo(req.body?.repo);
+    const assetHint = String(req.body?.assetHint || '').trim().slice(0, 120);
+    const sources = readHomebrewSources();
+    sources[name] = { ...sources[name], repo, assetHint };
+    saveHomebrewSources(sources);
+    res.json({ ok: true, source: sources[name] });
+  } catch (error) { res.status(400).json({ ok: false, message: error.message }); }
+});
+
+app.get('/api/ps5/homebrew/apps/:folder/updates/check', async (req, res) => {
+  try {
+    const name = ensureSimpleHomebrewName(req.params.folder);
+    const source = readHomebrewSources()[name];
+    if (!source?.repo) throw new Error('Set a GitHub source for this homebrew first.');
+    const release = await getHomebrewGithubRelease(source.repo);
+    const candidates = chooseHomebrewAssets(release, source);
+    res.json({ ok: true, name, repo: source.repo, installed: source.installedTag || 'Unknown',
+      downloaded: source.downloadedTag || '', latest: release.tag || 'Unknown',
+      releaseUrl: release.url, candidates, status: !candidates.length ? 'asset-missing' : (source.installedTag && source.installedTag === release.tag ? 'up-to-date' : 'available'),
+      message: candidates.length ? '' : 'No ZIP release assets match this source. Try adjusting the asset prefix.' });
+  } catch (error) { res.status(400).json({ ok: false, message: error.message }); }
+});
+
+app.post('/api/ps5/homebrew/apps/:folder/updates/download', express.json(), async (req, res) => {
+  try {
+    const name = ensureSimpleHomebrewName(req.params.folder);
+    const sources = readHomebrewSources();
+    const source = sources[name];
+    if (!source?.repo) throw new Error('Set a GitHub source first.');
+    const release = await getHomebrewGithubRelease(source.repo);
+    const candidates = chooseHomebrewAssets(release, source);
+    const desired = String(req.body?.asset || '');
+    const chosen = desired ? candidates.find((candidate) => candidate.name === desired) : (candidates.length === 1 ? candidates[0] : null);
+    if (!chosen) throw new Error(candidates.length > 1 ? 'Multiple ZIP assets match; select one first.' : 'No matching ZIP asset found.');
+    const dest = resolvePs5HomebrewAppPath(name);
+    const result = await downloadHomebrewZipIntoFolder(chosen, name);
+    sources[name] = { ...source, downloadedTag: release.tag, downloadedAsset: chosen.name, downloadedAt: new Date().toISOString() };
+    saveHomebrewSources(sources);
+    res.json({ ok: true, message: 'Downloaded and extracted ' + chosen.name + ' to ' + dest + ' (not yet synced)', app: result });
+  } catch (error) { res.status(400).json({ ok: false, message: error.message }); }
+});
+
+app.post('/api/ps5/homebrew/apps/:folder/sync', express.json(), async (req, res) => {
+  try {
+    const name = ensureSimpleHomebrewName(req.params.folder);
+    if (!fs.existsSync(resolvePs5HomebrewAppPath(name))) throw new Error('Download or upload an extracted local copy before syncing.');
+    const result = await deployPs5HomebrewAppWithPs5Upload(name, { host: req.body?.host, remoteRoot: ps5HomebrewRemoteRoot });
+    // Do not update installed version unless the transfer completed successfully.
+    const sources = readHomebrewSources();
+    if (sources[name]?.downloadedTag) {
+      sources[name].installedTag = sources[name].downloadedTag;
+      sources[name].syncedAt = new Date().toISOString();
+      saveHomebrewSources(sources);
+    }
+    res.json(result);
+  } catch (error) { res.status(400).json({ ok: false, message: error.message }); }
+});
+
+// Upload/install operations are tracked independently of the browser request so
+// PS5Upload transfers can continue through slow reverse proxies.
+const homebrewInstallJobs = new Map();
+function startHomebrewInstallJob(kind, name, task) {
+  const id = crypto.randomUUID();
+  const job = { id, kind, name, state: 'running', message: 'Preparing transfer...', updatedAt: new Date().toISOString() };
+  homebrewInstallJobs.set(id, job);
+  Promise.resolve().then(() => task(job)).then((result) => {
+    job.state = 'completed';
+    job.message = result.message || 'Transfer completed';
+    job.result = result;
+    job.updatedAt = new Date().toISOString();
+  }).catch((error) => {
+    job.state = 'error'; job.message = String(error.message || error); job.updatedAt = new Date().toISOString();
+    console.error('[homebrew-install]', kind, name, error);
+  });
+  if (homebrewInstallJobs.size > 40) {
+    for (const [key, old] of homebrewInstallJobs) {
+      if (old.state !== 'running' && key !== id) homebrewInstallJobs.delete(key);
+      if (homebrewInstallJobs.size <= 25) break;
+    }
+  }
+  return job;
+}
+app.get('/api/ps5/homebrew/upload/status', (req, res) => {
+  const job = homebrewInstallJobs.get(String(req.query.jobId || ''));
+  if (!job) return res.status(404).json({ ok: false, message: 'Upload job not found; server may have restarted.' });
+  res.json({ ok: true, ...job });
+});
+
+// Unlike express.raw, streaming does not buffer multi-gigabyte .exfat files in RAM.
+app.post('/api/ps5/homebrew/upload-exfat', async (req, res) => {
+  const rawName = req.headers['x-homebrew-filename'] || '';
+  let filename;
+  try {
+    filename = decodeURIComponent(String(rawName));
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,179}\.exfat$/i.test(filename) || filename.includes('..')) {
+      throw new Error('Invalid .exfat filename. Only simple filenames are supported.');
+    }
+  } catch (error) { return res.status(400).json({ ok: false, message: error.message }); }
+  const maxBytes = Math.max(1, Number(process.env.PS5_HOMEBREW_EXFAT_LIMIT_GB || 32)) * 1024 ** 3;
+  const statedLength = Number(req.headers['content-length'] || 0);
+  if (statedLength > maxBytes) return res.status(413).json({ ok: false, message: 'EXFAT exceeds configured upload size limit.' });
+  ensurePs5HomebrewDirs();
+  const uploadTmpDir = path.join(require('os').tmpdir(), 'pkgsender-homebrew-exfat');
+  fs.mkdirSync(uploadTmpDir, { recursive: true, mode: 0o700 });
+  const tempFile = path.join(uploadTmpDir, 'upload-' + crypto.randomUUID() + '.exfat');
+  let total = 0;
+  try {
+    const { pipeline } = require('stream/promises');
+    const { Transform } = require('stream');
+    const limit = new Transform({ transform(chunk, enc, cb) {
+      total += chunk.length;
+      cb(total > maxBytes ? new Error('EXFAT exceeds configured upload size limit.') : null, chunk);
+    }});
+    await pipeline(req, limit, fs.createWriteStream(tempFile, { flags: 'wx', mode: 0o600 }));
+    if (total === 0) throw new Error('Empty EXFAT upload.');
+    const addr = getPs5RemoteHost({ host: req.headers['x-ps5-host'] });
+    const overwrite = String(req.headers['x-homebrew-overwrite'] || '') === 'true';
+    const remoteRoot = normalizeRemoteFsPath(ps5HomebrewRemoteRoot);
+    const remoteFile = `${remoteRoot}/${filename}`;
+    const job = startHomebrewInstallJob('exfat', filename, async (state) => {
+      try {
+        state.message = 'Checking PS5 destination...';
+        const listing = await ps5UploadListDir(addr, remoteRoot, { limit: 10000 });
+        if (listing.entries.some((entry) => entry.name.toLowerCase() === filename.toLowerCase()) && !overwrite) {
+          throw new Error('File already exists on the PS5. Enable overwrite to replace it.');
+        }
+        state.message = 'Sending ' + filename + ' to ' + remoteRoot + '...';
+        const result = await ps5UploadTransferFile(tempFile, remoteFile, addr, (progress) => {
+          state.message = 'Transferring ' + filename + ': ' + (progress?.status || 'running');
+          state.updatedAt = new Date().toISOString();
+        });
+        // Verify that the uploaded file is visible at the destination.
+        const verify = await ps5UploadListDir(addr, remoteRoot, { limit: 10000 });
+        if (!verify.entries.some((entry) => entry.name === filename && !entry.isDir)) {
+          throw new Error('Transfer completed but destination file could not be verified on PS5.');
+        }
+        return { ...result, message: 'Uploaded ' + filename + ' to ' + remoteFile + ' (' + formatDashboardSize(total) + ').' };
+      } finally { fs.rmSync(tempFile, { force: true }); }
+    });
+    res.json({ ok: true, jobId: job.id, message: 'EXFAT uploaded to server; PS5 transfer started.' });
+  } catch (error) {
+    fs.rmSync(tempFile, { force: true });
+    if (!res.headersSent) res.status(error.message.includes('size limit') ? 413 : 400).json({ ok: false, message: error.message });
   }
 });
 
@@ -770,13 +1101,21 @@ app.post(
       fs.writeFileSync(archivePath, req.body);
 
       const appInfo = await extractPs5HomebrewArchive(archivePath);
-
-      res.json({
-        ok: true,
-        message: `Uploaded and extracted ${filename} as ${appInfo.name}`,
-        app: appInfo,
-        apps: getPs5HomebrewApps()
+      const addr = getPs5RemoteHost({ host: req.headers['x-ps5-host'] });
+      const remoteRoot = normalizeRemoteFsPath(ps5HomebrewRemoteRoot);
+      // Do not silently overwrite an existing PS5 application folder.
+      const overwrite = String(req.headers['x-homebrew-overwrite'] || '') === 'true';
+      const job = startHomebrewInstallJob('zip', filename, async (state) => {
+        state.message = 'Checking PS5 folder ' + appInfo.name + '...';
+        const listing = await ps5UploadListDir(addr, remoteRoot, { limit: 10000 });
+        if (listing.entries.some((entry) => entry.name.toLowerCase() === appInfo.name.toLowerCase()) && !overwrite) {
+          throw new Error('Homebrew folder already exists on PS5. Enable overwrite to update it. Local extraction was successful.');
+        }
+        state.message = 'Syncing extracted folder ' + appInfo.name + ' to PS5...';
+        return deployPs5HomebrewAppWithPs5Upload(appInfo.name, { host: addr, remoteRoot });
       });
+      res.json({ ok: true, jobId: job.id,
+        message: `Extracted ${filename} to ${appInfo.name}; PS5 sync queued.`, app: appInfo });
     } catch (error) {
       console.error('[homebrew-upload] failed:', error);
       res.status(400).json({ ok: false, message: error.message });
@@ -974,6 +1313,100 @@ app.get('/ps5/links', (req, res) => {
   res.type('html').send(renderPs5LinksPage());
 });
 
+
+// PKGSENDER_ENGINE_UPDATER_V1: queue a restricted, host-managed Docker rebuild.
+// This route does not have access to /var/run/docker.sock or execute shell commands.
+const engineUpdateStateDir = path.join(__dirname, '.engine-update');
+const engineUpdateRequestPath = path.join(engineUpdateStateDir, 'request.json');
+const engineUpdateStatusPath = path.join(engineUpdateStateDir, 'status.json');
+const engineUpdateTokenPath = path.join(engineUpdateStateDir, 'token');
+
+app.get('/api/ps5/engine-update/status', (req, res) => {
+  let status = { state: 'not-configured', message: 'Install the host updater service to enable engine updates.' };
+  if (fs.existsSync(engineUpdateTokenPath)) {
+    status = { state: 'idle', message: 'Ready to check for a PS5Upload engine update.' };
+    try {
+      const saved = JSON.parse(fs.readFileSync(engineUpdateStatusPath, 'utf8'));
+      if (saved && typeof saved === 'object') status = saved;
+    } catch (error) {
+      if (error.code !== 'ENOENT') status = { state: 'error', message: 'Cannot read updater status.' };
+    }
+  }
+  res.set('Cache-Control', 'no-store').json({ ok: true, configured: fs.existsSync(engineUpdateTokenPath), ...status });
+});
+
+app.post('/api/ps5/engine-update/request', express.json(), (req, res) => {
+  try {
+    if (!fs.existsSync(engineUpdateTokenPath)) {
+      return res.status(503).json({ ok: false, message: 'Host updater not installed. Run install-engine-updater.sh on KekecServer.' });
+    }
+    // V2: the host token remains server-side and is never exposed to JavaScript.
+    // This convenience endpoint is restricted to RFC1918 LAN clients and
+    // same-origin browser requests. For strong user authentication, put the
+    // PKGsender page behind Authentik or another trusted access-control layer.
+    const remote = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    const isPrivate = remote === '::1' || remote === '127.0.0.1' ||
+      /^192\.168\.\d{1,3}\.\d{1,3}$/.test(remote) ||
+      /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(remote) ||
+      (() => { const m = remote.match(/^172\.(\d{1,2})\./); return !!m && Number(m[1]) >= 16 && Number(m[1]) <= 31; })();
+    const origin = String(req.get('origin') || '');
+    const host = String(req.get('host') || '');
+    const originMatches = origin === `http://${host}` || origin === `https://${host}`;
+    if (!isPrivate || !originMatches) {
+      return res.status(403).json({ ok: false, message: 'Engine upgrades require a same-origin request from a trusted private network.' });
+    }
+    const secret = fs.readFileSync(engineUpdateTokenPath, 'utf8').trim();
+    if (secret.length < 48) {
+      return res.status(503).json({ ok: false, message: 'Host updater authorization token is invalid or missing.' });
+    }
+    if (fs.existsSync(engineUpdateRequestPath) || fs.existsSync(path.join(engineUpdateStateDir, 'processing.json'))) {
+      return res.status(409).json({ ok: false, message: 'An engine update is already pending or running.' });
+    }
+    const request = { operation: 'update-official-ps5upload', requestedAt: new Date().toISOString(), id: crypto.randomUUID() };
+    const tmp = path.join(engineUpdateStateDir, `.request-${process.pid}-${crypto.randomUUID()}.tmp`);
+    fs.writeFileSync(tmp, JSON.stringify(request) + '\n', { flag: 'wx', mode: 0o600 });
+    fs.renameSync(tmp, engineUpdateRequestPath);
+    res.status(202).json({ ok: true, message: 'Engine update queued. The host service will build and restart PKGsender.', id: request.id });
+  } catch (error) {
+    res.status(500).json({ ok: false, message: error.message });
+  }
+});
+
+app.get('/api/ps5/payload-updates/check', async (req, res) => {
+  try { res.json(await checkPs5PayloadUpdates()); }
+  catch (error) { res.status(500).json({ ok: false, message: error.message }); }
+});
+
+app.post('/api/ps5/payload-updates/source', express.json(), (req, res) => {
+  try {
+    const filename = safePs5PayloadFilename(req.body?.filename);
+    const filepath = resolvePs5PayloadPath(filename);
+    if (!fs.existsSync(filepath)) throw new Error('Local payload file not found.');
+    const sources = readPayloadSources();
+    const repoInput = String(req.body?.repo || '').trim();
+    if (!repoInput) {
+      delete sources[filename];
+      writePayloadSources(sources);
+      return res.json({ ok: true, message: 'Source mapping cleared.' });
+    }
+    const repo = validatePayloadRepo(repoInput);
+    const assetHint = String(req.body?.assetHint || '').trim();
+    if (assetHint.length > 100 || /[<>\\/]/.test(assetHint)) throw new Error('Invalid asset hint.');
+    const old = sources[filename] || {};
+    sources[filename] = { repo, assetHint, installedTag: old.repo === repo ? old.installedTag || '' : '', installedSha256: old.repo === repo ? old.installedSha256 || '' : '' };
+    writePayloadSources(sources);
+    res.json({ ok: true, message: 'Trusted GitHub source saved. Check for updates again.' });
+  } catch (error) { res.status(400).json({ ok: false, message: error.message }); }
+});
+
+app.post('/api/ps5/payload-updates/apply', express.json(), async (req, res) => {
+  try {
+    const filename = safePs5PayloadFilename(req.body?.filename);
+    const result = await updateOnePs5Payload(filename, req.body?.force === true, req.body?.assetName || '', req.body?.host || '');
+    res.json(result);
+  } catch (error) { res.status(400).json({ ok: false, message: error.message }); }
+});
+
 app.get('/api/ps5/payloads', (req, res) => {
   try {
     res.json({
@@ -1071,6 +1504,38 @@ app.get('/api/ps5/payload-manager/list', async (req, res) => {
       managerUrl: getPs5PayloadManagerUrl(host),
       payloads: result
     });
+  } catch (error) {
+    res.status(400).json({ ok: false, message: error.message });
+  }
+});
+
+app.get('/api/ps5/payloads/remote', async (req, res) => {
+  try {
+    const result = await getPs5RemotePayloadFiles({
+      host: req.query?.host || req.headers['x-ps5-host'],
+      remoteRoot: req.query?.remoteRoot
+    });
+
+    res.json(result);
+  } catch (error) {
+    res.status(400).json({ ok: false, message: error.message });
+  }
+});
+
+app.post('/api/ps5/payloads/import-remote', express.json(), async (req, res) => {
+  try {
+    const remotePath = String(req.body?.path || req.body?.remotePath || '').trim();
+    const commonOptions = {
+      host: req.body?.host || req.query?.host || req.headers['x-ps5-host'],
+      remoteRoot: req.body?.remoteRoot || req.query?.remoteRoot,
+      overwrite: req.body?.overwrite === true || String(req.body?.overwrite || '').toLowerCase() === 'true'
+    };
+
+    const result = remotePath
+      ? await importPs5PayloadFromPayloadManager(remotePath, commonOptions)
+      : await importAllPs5PayloadsFromPayloadManager(commonOptions);
+
+    res.json(result);
   } catch (error) {
     res.status(400).json({ ok: false, message: error.message });
   }
@@ -1251,7 +1716,7 @@ app.get('/api/covers/missing', (req, res, next) => {
   try {
     const consoleType = getRequestedConsoleType(req);
     const dirs = flattenPkgs(getPkgsForConsole(consoleType));
-    const missing = getMissingCovers(dirs);
+    const missing = getMissingCovers(dirs, req.query.platform || 'all');
 
     res.json({
       console: consoleType,
@@ -1288,7 +1753,7 @@ function buildCoverDownloadResponse(checked, results = []) {
   };
 }
 
-async function runMissingCoverDownload(onProgress = null, consoleType = 'ps4') {
+async function runMissingCoverDownload(onProgress = null, consoleType = 'ps4', platformFilter = 'all') {
   const emit = (payload) => {
     if (typeof onProgress === 'function') {
       onProgress(payload);
@@ -1296,7 +1761,7 @@ async function runMissingCoverDownload(onProgress = null, consoleType = 'ps4') {
   };
 
   const dirs = flattenPkgs(getPkgsForConsole(consoleType));
-  const missing = getMissingCovers(dirs);
+  const missing = getMissingCovers(dirs, platformFilter);
 
   emit({
     kind: 'start',
@@ -1314,7 +1779,9 @@ async function runMissingCoverDownload(onProgress = null, consoleType = 'ps4') {
   const results = [];
 
   try {
-    coverMap = await loadCoverMap();
+    if (missing.some((item) => item.platform === 'ps4')) {
+      coverMap = await loadCoverMap();
+    }
   } catch (error) {
     const infoItem = {
       package: 'cover-map',
@@ -1355,7 +1822,7 @@ async function runMissingCoverDownload(onProgress = null, consoleType = 'ps4') {
 
     try {
       lookup = await withTimeout(
-        findCoverUrl(titleId, coverMap, item),
+        findCoverUrlForPlatform(titleId, coverMap, item),
         coverItemTimeoutMs,
         `Timed out after ${coverItemTimeoutMs}ms while searching ${item.type} - ${item.package || item.name}`
       );
@@ -1473,7 +1940,7 @@ async function runMissingCoverDownload(onProgress = null, consoleType = 'ps4') {
     } catch (error) {
       let fallbackSaved = false;
 
-      if (item.searchTitle && !String(lookup.source || '').includes('playstation-store-search')) {
+      if (['ps4', 'ps5'].includes(item.platform) && item.searchTitle && !String(lookup.source || '').includes('playstation-store-search')) {
         const fallbackLookup = await findCoverUrlByStoreSearch(item.searchTitle);
 
         if (fallbackLookup.url) {
@@ -1572,7 +2039,7 @@ async function runMissingCoverDownload(onProgress = null, consoleType = 'ps4') {
 app.post('/api/covers/download-missing', async (req, res) => {
   try {
     const consoleType = getRequestedConsoleType(req);
-    const result = await runMissingCoverDownload(null, consoleType);
+    const result = await runMissingCoverDownload(null, consoleType, req.query.platform || 'all');
     res.json({ ...result, console: consoleType });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -1608,7 +2075,7 @@ app.get('/api/covers/download-missing/stream', async (req, res) => {
 
   try {
     const consoleType = getRequestedConsoleType(req);
-    await runMissingCoverDownload(send, consoleType);
+    await runMissingCoverDownload(send, consoleType, req.query.platform || 'all');
   } catch (error) {
     send({ kind: 'error', message: error.message });
   } finally {
@@ -1688,7 +2155,7 @@ function flattenPkgs(pkgs) {
       const bytes = rootPkgs.reduce((sum, pkg) => sum + pkg.bytes, 0);
       const firstPkg = rootPkgs[0] || { imgname: 'folder.png', platformLabel: 'PS4', root };
       const folderThumbBase = firstPkg.root || root;
-      const folderThumbname = `${safeFileBase(folderThumbBase)}.jpg`;
+      const folderThumbname = resolveExistingCoverFilename(thumbnailImagesPath, `${safeFileBase(folderThumbBase)}.jpg`);
 
       return {
         id: crypto.randomUUID(),
@@ -1790,8 +2257,8 @@ function getPkgsFromRoot(rootPath, platform = 'PS4', prefixRoot = false) {
         platformLabel,
         libraryRoot: basePath,
         pkgUrlPrefix: platformLabel.toLowerCase(),
-        imgname: `${path.parse(filepath).name}.jpg`,
-        imgUrl: encodePublicImageUrl('images', `${path.parse(filepath).name}.jpg`),
+        imgname: getCoverImageNameForFile(filepath),
+        imgUrl: encodePublicImageUrl('images', getCoverImageNameForFile(filepath)),
         size: formatFileSize(stat.size),
         bytes: stat.size,
         searchText: `${platformLabel} ${root} ${dirname} ${name}`.toLowerCase()
@@ -1854,8 +2321,8 @@ function getPs2GamesFromRoot(rootPath, prefixRoot = false) {
         platformLabel,
         libraryRoot: basePath,
         pkgUrlPrefix: 'ps2',
-        imgname: `${path.parse(filepath).name}.jpg`,
-        imgUrl: encodePublicImageUrl('images', `${path.parse(filepath).name}.jpg`),
+        imgname: getCoverImageNameForFile(filepath),
+        imgUrl: encodePublicImageUrl('images', getCoverImageNameForFile(filepath)),
         size: formatFileSize(stat.size),
         bytes: stat.size,
         actionType: 'ps2-upload',
@@ -1920,8 +2387,8 @@ function getSwitchGamesFromRoot(rootPath, prefixRoot = false) {
         platformLabel,
         libraryRoot: basePath,
         pkgUrlPrefix: 'switch',
-        imgname: `${path.parse(filepath).name}.jpg`,
-        imgUrl: encodePublicImageUrl('images', `${path.parse(filepath).name}.jpg`),
+        imgname: getCoverImageNameForFile(filepath),
+        imgUrl: encodePublicImageUrl('images', getCoverImageNameForFile(filepath)),
         size: formatFileSize(stat.size),
         bytes: stat.size,
         actionType: 'switch-upload',
@@ -2161,8 +2628,8 @@ function getPs1GamesFromRoot(rootPath, prefixRoot = false) {
         platformLabel,
         libraryRoot: basePath,
         pkgUrlPrefix: 'ps1',
-        imgname: `${path.parse(filepath).name}.jpg`,
-        imgUrl: encodePublicImageUrl('images', `${path.parse(filepath).name}.jpg`),
+        imgname: getCoverImageNameForFile(filepath),
+        imgUrl: encodePublicImageUrl('images', getCoverImageNameForFile(filepath)),
         size: formatFileSize(stat.size),
         bytes: stat.size,
         actionType: 'retro-upload',
@@ -2227,8 +2694,8 @@ function getRetroGamesFromRoot(rootPath, prefixRoot = false) {
         platformLabel,
         libraryRoot: basePath,
         pkgUrlPrefix: 'retro',
-        imgname: `${path.parse(filepath).name}.jpg`,
-        imgUrl: encodePublicImageUrl('images', `${path.parse(filepath).name}.jpg`),
+        imgname: getCoverImageNameForFile(filepath),
+        imgUrl: encodePublicImageUrl('images', getCoverImageNameForFile(filepath)),
         size: formatFileSize(stat.size),
         bytes: stat.size,
         actionType: 'retro-upload',
@@ -3033,6 +3500,583 @@ function getPs5Payloads() {
 }
 
 
+
+// Payload update sources live beside downloaded payloads so they survive a container restart.
+// A source is explicitly configured per local file; never guess an arbitrary ELF's publisher.
+const payloadSourceStatePath = path.join(ps5PayloadDir, '.update-sources.json');
+const payloadUpdateBackupDir = path.join(ps5PayloadDir, '.backups');
+const payloadReleaseCache = new Map();
+const payloadUpdateBusy = new Set();
+const maxPayloadUpdateBytes = Math.max(1024 * 1024, Math.min(256 * 1024 * 1024, Number(process.env.PS5_PAYLOAD_UPDATE_MAX_MB || 64) * 1024 * 1024));
+
+function readPayloadSources() {
+  ensurePs5PayloadDir();
+  try {
+    const stored = JSON.parse(fs.readFileSync(payloadSourceStatePath, 'utf8'));
+    return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw new Error('Invalid payload update sources file: ' + error.message);
+  }
+}
+
+function writePayloadSources(sources) {
+  ensurePs5PayloadDir();
+  const tmp = `${payloadSourceStatePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(sources, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(tmp, payloadSourceStatePath);
+}
+
+function validatePayloadRepo(value) {
+  const repo = String(value || '').trim().replace(/^https:\/\/github\.com\//i, '').replace(/\/releases(?:\/.*)?$/i, '').replace(/\/$/, '');
+  if (!/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(repo) || repo.includes('..')) {
+    throw new Error('Enter a GitHub repository as owner/repo (for example phantomptr/ps5upload).');
+  }
+  return repo;
+}
+
+function getPayloadSourceForName(filename, sources) {
+  if (sources[filename] && sources[filename].repo) return sources[filename];
+  if (/^ps5upload(?:[-_.v0-9]*)\.(?:elf|bin|payload)$/i.test(filename)) {
+    return { repo: 'phantomptr/ps5upload', assetHint: 'ps5upload', autoDetected: true };
+  }
+  return null;
+}
+
+async function getGithubLatestPayloadRelease(repo) {
+  const ownerRepo = validatePayloadRepo(repo);
+  const now = Date.now();
+  const prior = payloadReleaseCache.get(ownerRepo);
+  if (prior && prior.until > now) return prior.data;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'PKG-Sender-Payload-Checker' };
+  try {
+    // This mirror publishes its authoritative list as a JSON catalog. Its huge
+    // rolling release may contain assets omitted from API responses or subject
+    // to API limits. Read the catalog directly, preserving per-payload versions.
+    if (ownerRepo.toLowerCase() === 'itsplk/ps5-payloads-mirror') {
+      const catalogUrl = 'https://raw.githubusercontent.com/itsPLK/ps5-payloads-mirror/main/payloads.json';
+      const catalogResponse = await fetch(catalogUrl, { headers, signal: controller.signal });
+      if (!catalogResponse.ok) throw new Error(`Mirror catalog lookup failed (HTTP ${catalogResponse.status}).`);
+      const json = await catalogResponse.json();
+      const records = Array.isArray(json) ? json : (Array.isArray(json.payloads) ? json.payloads : []);
+      if (!records.length) throw new Error('Mirror catalog contains no payloads.');
+      const assets = records.filter((item) => item && isAllowedPs5PayloadName(item.filename))
+        .map((item) => ({
+          name: String(item.filename),
+          size: 0, // The catalog has checksums but no asset byte lengths.
+          digest: /^[a-f0-9]{64}$/i.test(String(item.checksum || '')) ? `sha256:${item.checksum}` : '',
+          url: String(item.url || ''),
+          version: String(item.version || '')
+        }))
+        .filter((item) => item.url.startsWith(`https://github.com/${ownerRepo}/releases/download/`));
+      const safe = {
+        tag: 'payloads-mirror',
+        url: `https://github.com/${ownerRepo}/releases/tag/payloads-mirror`,
+        assets
+      };
+      payloadReleaseCache.set(ownerRepo, { until: now + 5 * 60 * 1000, data: safe });
+      return safe;
+    }
+    // The itsPLK mirror keeps all payloads in the dedicated payloads-mirror
+    // release, which is not guaranteed to be GitHub's /releases/latest.
+    const isMirror = ownerRepo.toLowerCase() === 'itsplk/ps5-payloads-mirror';
+    const releaseEndpoint = isMirror
+      ? `https://api.github.com/repos/${ownerRepo}/releases/tags/payloads-mirror`
+      : `https://api.github.com/repos/${ownerRepo}/releases/latest`;
+    const response = await fetch(releaseEndpoint, { headers, signal: controller.signal });
+    if (!response.ok) {
+      throw new Error(response.status === 403
+        ? 'GitHub API rate limit or permission denied (HTTP 403).'
+        : `GitHub release lookup failed (HTTP ${response.status}).`);
+    }
+    const data = await response.json();
+    if (!Number.isSafeInteger(data.id) || data.id <= 0) {
+      throw new Error('GitHub release did not include a valid release id.');
+    }
+
+    // A GitHub release can contain many assets. Do not rely on the embedded
+    // assets list (which can be truncated); fetch all paginated release assets.
+    const assets = [];
+    const seenIds = new Set();
+    for (let page = 1; page <= 20; page += 1) {
+      const url = `https://api.github.com/repos/${ownerRepo}/releases/${data.id}/assets?per_page=100&page=${page}`;
+      const assetResponse = await fetch(url, { headers, signal: controller.signal });
+      if (!assetResponse.ok) {
+        throw new Error(`GitHub release assets lookup failed (HTTP ${assetResponse.status}, page ${page}).`);
+      }
+      const batch = await assetResponse.json();
+      if (!Array.isArray(batch)) throw new Error('Invalid GitHub release assets response.');
+      for (const item of batch) {
+        if (!item || !item.id || seenIds.has(item.id)) continue;
+        seenIds.add(item.id);
+        if (!isAllowedPs5PayloadName(item.name) || item.size <= 0 || item.size > maxPayloadUpdateBytes) continue;
+        assets.push({
+          name: String(item.name),
+          size: item.size,
+          digest: String(item.digest || ''),
+          url: String(item.browser_download_url || '')
+        });
+      }
+      if (batch.length < 100) break;
+      if (page === 20) throw new Error('Release contains too many assets to inspect safely.');
+    }
+    const safe = {
+      tag: String(data.tag_name || ''),
+      url: isMirror
+        ? `https://github.com/${ownerRepo}/releases/tag/payloads-mirror`
+        : `https://github.com/${ownerRepo}/releases/latest`,
+      assets
+    };
+    payloadReleaseCache.set(ownerRepo, { until: now + 5 * 60 * 1000, data: safe });
+    return safe;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizePayloadAssetName(name) {
+  return path.basename(String(name || '')).toLowerCase()
+    .replace(/\.(elf|bin|payload)$/, '')
+    .replace(/(?:^|[-_ .])v?\d+(?:[._-]\d+){1,3}(?=$|[-_ .])/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+// Match the configured asset family, not the GitHub release tag. A mirror release
+// can contain different payloads with independent version numbers.
+function findPayloadAssetCandidates(filename, source, release) {
+  const ext = path.extname(filename).toLowerCase();
+  const hint = String(source.assetHint || '').toLowerCase().trim();
+  const stem = normalizePayloadAssetName(filename);
+  return release.assets.filter((asset) => {
+    if (path.extname(asset.name).toLowerCase() !== ext) return false;
+    if (hint) {
+      const lower = asset.name.toLowerCase();
+      // A prefix plus a version or separator avoids selecting unrelated names.
+      return lower.startsWith(hint) && (lower.length === hint.length || /[._ -]/.test(lower[hint.length]));
+    }
+    return normalizePayloadAssetName(asset.name) === stem;
+  });
+}
+
+function choosePayloadAsset(filename, source, release, requestedName = '') {
+  const candidates = findPayloadAssetCandidates(filename, source, release);
+  if (requestedName) return candidates.find((asset) => asset.name === requestedName) || null;
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
+function parseComparablePayloadVersion(value) {
+  const match = String(value || '').match(/(?:^|[^\d])v?(\d+(?:[._]\d+){1,3})(?:[^\d]|$)/i);
+  if (!match) return null;
+  return match[1].replace(/_/g, '.').split('.').map(Number);
+}
+
+function comparePayloadVersions(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const difference = (a[i] || 0) - (b[i] || 0);
+    if (difference) return difference;
+  }
+  return 0;
+}
+
+async function checkPs5PayloadUpdates() {
+  const sources = readPayloadSources();
+  const files = getPs5Payloads();
+  const payloads = [];
+  for (const payload of files) {
+    const source = getPayloadSourceForName(payload.name, sources);
+    const row = { name: payload.name, sizeLabel: payload.sizeLabel,
+      repo: source?.repo || '', assetHint: source?.assetHint || '',
+      status: 'source-needed', current: 'Unknown', latest: '', asset: '',
+      candidates: [], releaseUrl: '' };
+    if (!source) { payloads.push(row); continue; }
+    try {
+      const release = await getGithubLatestPayloadRelease(source.repo);
+      const candidates = findPayloadAssetCandidates(payload.name, source, release);
+      row.releaseUrl = release.url;
+      row.candidates = candidates.map((a) => ({ name: a.name, size: a.size }));
+      if (!candidates.length) {
+        row.status = 'asset-missing';
+        row.message = 'No ELF matches the configured asset name. Check the asset prefix.';
+      } else if (candidates.length > 1) {
+        row.status = 'asset-ambiguous';
+        row.message = 'Multiple matching assets. Choose which one to update.';
+      } else {
+        const asset = candidates[0];
+        row.asset = asset.name;
+        const installedVersion = parseComparablePayloadVersion(payload.name) || parseComparablePayloadVersion(source.installedTag || '');
+        const latestVersion = parseComparablePayloadVersion(asset.name) || parseComparablePayloadVersion(asset.version || release.tag);
+        row.current = installedVersion ? installedVersion.join('.') : 'Unknown';
+        row.latest = latestVersion ? latestVersion.join('.') : 'Unknown';
+        if (payload.name === asset.name && source.installedSha256 && /^sha256:[a-f0-9]{64}$/i.test(asset.digest)) {
+          row.status = source.installedSha256.toLowerCase() === asset.digest.slice(7).toLowerCase() ? 'up-to-date' : 'update-available';
+        } else if (installedVersion && latestVersion) {
+          const diff = comparePayloadVersions(latestVersion, installedVersion);
+          row.status = diff > 0 ? 'update-available' : (diff < 0 ? 'local-newer' : 'up-to-date');
+        } else if (payload.name === asset.name) {
+          row.status = 'up-to-date';
+        } else {
+          row.status = 'version-unknown';
+          row.message = 'Versions cannot be compared. Review the asset before updating.';
+        }
+      }
+    } catch (error) {
+      row.status = 'error'; row.message = error.message;
+    }
+    payloads.push(row);
+  }
+  let engine = null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const resp = await fetch(`${ps5UploadInternalUrl}/api/version`, { signal: controller.signal });
+      if (resp.ok) engine = (await resp.json()).version || null;
+    } finally { clearTimeout(timer); }
+  } catch (_) { /* optional */ }
+  let currentEngineRelease = null;
+  try { currentEngineRelease = (await getGithubLatestPayloadRelease('phantomptr/ps5upload')).tag; }
+  catch (_) { /* optional */ }
+  return { ok: true, payloads, engine: { installed: engine, latest: currentEngineRelease,
+    releaseUrl: 'https://github.com/phantomptr/ps5upload/releases/latest',
+    note: 'Engine and console helper versions are different; update the Docker engine separately.' } };
+}
+
+async function updateOnePs5Payload(filename, force, requestedAssetName = '', requestedHost = '') {
+  const oldPath = resolvePs5PayloadPath(filename);
+  if (!fs.existsSync(oldPath)) throw new Error('Local payload does not exist.');
+  if (payloadUpdateBusy.has(filename)) throw new Error('An update for this file is already running.');
+  payloadUpdateBusy.add(filename);
+  const stage = path.join(ps5PayloadDir, `.payload-update-${crypto.randomUUID()}.tmp`);
+  try {
+    const sources = readPayloadSources();
+    const source = getPayloadSourceForName(filename, sources);
+    if (!source) throw new Error('Configure a trusted GitHub source for this payload first.');
+    const release = await getGithubLatestPayloadRelease(source.repo);
+    const candidates = findPayloadAssetCandidates(filename, source, release);
+    const asset = choosePayloadAsset(filename, source, release, requestedAssetName);
+    if (!asset) {
+      if (candidates.length > 1 && !requestedAssetName) throw new Error('Multiple matches found. Select an ELF asset first.');
+      throw new Error('Selected asset is not a valid match for the configured source.');
+    }
+    const localVersion = parseComparablePayloadVersion(filename) || parseComparablePayloadVersion(source.installedTag || '');
+    const latestVersion = parseComparablePayloadVersion(asset.name) || parseComparablePayloadVersion(asset.version || release.tag);
+    if (!force) {
+      if (localVersion && latestVersion && comparePayloadVersions(latestVersion, localVersion) <= 0) {
+        throw new Error('This asset is not a newer version. Use Review and update to override.');
+      }
+      if (!localVersion || !latestVersion) throw new Error('Cannot compare versions. Explicit review is required.');
+    }
+    const downloadUrl = new URL(asset.url);
+    if (downloadUrl.protocol !== 'https:' || downloadUrl.hostname !== 'github.com' ||
+      !downloadUrl.pathname.toLowerCase().startsWith(`/${source.repo.toLowerCase()}/releases/download/`)) {
+      throw new Error('Selected asset URL is not an expected GitHub release URL.');
+    }
+    if (asset.size > maxPayloadUpdateBytes) throw new Error('Payload exceeds the configured update size limit.');
+    const newName = safePs5PayloadFilename(asset.name);
+    const destination = resolvePs5PayloadPath(newName);
+    if (destination !== oldPath && fs.existsSync(destination)) throw new Error('New version file already exists locally.');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 90000);
+    let content;
+    try {
+      const response = await fetch(asset.url, { headers: { 'User-Agent': 'PKG-Sender-Payload-Checker' }, signal: controller.signal });
+      if (!response.ok || !response.body) throw new Error(`GitHub asset download failed (HTTP ${response.status}).`);
+      const pieces = []; let total = 0;
+      for await (const part of response.body) {
+        const data = Buffer.from(part); total += data.length;
+        if (total > maxPayloadUpdateBytes) throw new Error('Payload download exceeded size limit.');
+        pieces.push(data);
+      }
+      if (!total || (asset.size > 0 && total !== asset.size)) throw new Error('Downloaded size does not match GitHub asset.');
+      content = Buffer.concat(pieces);
+    } finally { clearTimeout(timer); }
+    const sha256 = crypto.createHash('sha256').update(content).digest('hex');
+    if (/^sha256:[a-f0-9]{64}$/i.test(asset.digest) && sha256 !== asset.digest.slice(7).toLowerCase()) {
+      throw new Error('GitHub SHA-256 digest mismatch.');
+    }
+    if (path.extname(newName).toLowerCase() === '.elf' && content.subarray(0,4).toString('hex') !== '7f454c46') {
+      throw new Error('ELF file signature verification failed.');
+    }
+    fs.writeFileSync(stage, content, { flag: 'wx', mode: 0o600 });
+    fs.mkdirSync(payloadUpdateBackupDir, { recursive: true });
+    const backup = path.join(payloadUpdateBackupDir, `${Date.now()}-${crypto.randomUUID().slice(0,8)}-${path.basename(oldPath)}`);
+    fs.copyFileSync(oldPath, backup, fs.constants.COPYFILE_EXCL);
+
+    // Keep the original local payload until PS5 sync and verification succeeds.
+    // For same-name updates restore from backup on a failed PS5 sync.
+    fs.renameSync(stage, destination);
+    let syncResult;
+    try {
+      syncResult = await syncPs5PayloadToPayloadManager(newName, {
+        host: requestedHost || undefined,
+        oldName: filename,
+        stableFolderName: getPayloadManagerFolderName(filename)
+          .replace(/(?:[_-]v?\d+(?:\.\d+)*(?:[_-]\d+(?:\.\d+)*)?)$/i, '') || getPayloadManagerFolderName(filename),
+        cleanupOldLocal: true
+      });
+    } catch (error) {
+      // A remote transfer may already have completed even if later verification
+      // or cleanup failed. Keep both versions locally for recovery and manual sync.
+      if (destination === oldPath) fs.copyFileSync(backup, oldPath);
+      throw new Error('PS5 sync or cleanup failed; previous local version retained. ' +
+        (destination !== oldPath ? 'The downloaded replacement is also retained for manual verification. ' : '') + error.message);
+    }
+    if (destination !== oldPath) fs.unlinkSync(oldPath);
+    delete sources[filename];
+    sources[newName] = { repo: source.repo, assetHint: source.assetHint || '',
+      installedTag: asset.version || release.tag, installedSha256: sha256 };
+    writePayloadSources(sources);
+    return { ok: true, oldName: filename, newName, installedTag: release.tag,
+      backup: path.basename(backup), sync: syncResult,
+      message: `Updated ${newName}, synced to PS5 and cleaned up the previous local version.` };
+  } finally {
+    try { fs.rmSync(stage, { force: true }); } catch (_) { /* cleanup */ }
+    payloadUpdateBusy.delete(filename);
+  }
+}
+
+function getAllowedPs5PayloadExtensions() {
+  // Match the extensions accepted by isAllowedPs5PayloadName().
+  // The old implementation referenced an undefined variable and broke PS5 -> server sync.
+  return ['.elf', '.bin', '.payload'];
+}
+
+function getRemotePayloadLocalFilename(remotePath) {
+  return safePs5PayloadFilename(path.posix.basename(String(remotePath || '').replace(/\\/g, '/')));
+}
+
+function getRemotePayloadLocalPath(remotePath) {
+  const filename = getRemotePayloadLocalFilename(remotePath);
+  return resolvePs5PayloadPath(filename);
+}
+
+async function getPs5RemotePayloadFiles(options = {}) {
+  const addr = getPs5RemoteHost(options);
+  const remoteRoot = normalizeRemoteFsPath(options.remoteRoot || ps5PayloadManagerRemoteDir || '/data/pldmgr/payloads');
+  const files = await ps5UploadListRemoteFiles(addr, remoteRoot, getAllowedPs5PayloadExtensions(), 5);
+
+  return {
+    ok: true,
+    ps5_addr: addr,
+    remoteRoot,
+    payloads: files.map((file) => {
+      const localName = getRemotePayloadLocalFilename(file.path || file.name);
+
+      return {
+        ...file,
+        localName,
+        existsLocal: fs.existsSync(resolvePs5PayloadPath(localName))
+      };
+    })
+  };
+}
+
+function extractPs5UploadJobId(data) {
+  return data?.job_id || data?.jobId || data?.id || data?.job || data?.result?.job_id || data?.result?.jobId || null;
+}
+
+async function ps5UploadTransferFileFromPs5(remotePath, localPath, host, options = {}) {
+  // PS5Upload v7 uses a separate reverse-download endpoint. /api/transfer/file
+  // is host -> PS5 upload; it cannot download files back to this server.
+  const addr = normalizePs5UploadAddr(host);
+  const targetRemote = ensureRemotePathInsideRoot(
+    options.remoteRoot || ps5PayloadManagerRemoteDir || '/data/pldmgr/payloads',
+    remotePath
+  );
+  const targetLocal = path.resolve(localPath);
+  const remoteName = path.posix.basename(targetRemote);
+  const overwrite = options.overwrite === true;
+
+  ensurePs5PayloadDir();
+  if (!targetLocal.startsWith(ps5PayloadDir + path.sep)) {
+    throw new Error('Invalid local payload path');
+  }
+  if (!isAllowedPs5PayloadName(remoteName) || safePs5PayloadFilename(remoteName) !== remoteName) {
+    throw new Error(`Unsafe remote payload filename: ${remoteName}`);
+  }
+  if (path.basename(targetLocal) !== remoteName) {
+    throw new Error('Remote payload name does not match local payload destination');
+  }
+
+  // Download to an isolated directory; PS5Upload automatically appends the
+  // source basename to dest_dir. Never let a partial transfer touch live ELFs.
+  const stagingRoot = path.join(ps5PayloadDir, '.reverse-sync-staging');
+  fs.mkdirSync(stagingRoot, { recursive: true });
+  const stagingDir = fs.mkdtempSync(path.join(stagingRoot, 'job-'));
+  const stagedFile = path.join(stagingDir, remoteName);
+
+  try {
+    const start = await ps5UploadFetchJson('/api/transfer/download', {
+      method: 'POST',
+      body: JSON.stringify({
+        addr,
+        src_path: targetRemote,
+        dest_dir: stagingDir,
+        kind: 'file',
+        unsafe_read: false
+      })
+    }, 30000);
+
+    const jobId = extractPs5UploadJobId(start);
+    if (!jobId) {
+      throw new Error(`PS5Upload did not return a download job id: ${JSON.stringify(start)}`);
+    }
+
+    const job = await ps5UploadPollJob(
+      jobId, options.timeoutMs || ps5UploadInstallTimeoutMs || 900000
+    );
+
+    if (!fs.existsSync(stagedFile)) {
+      throw new Error(`Download completed but payload was not saved: ${stagedFile}`);
+    }
+    const stat = fs.lstatSync(stagedFile);
+    if (!stat.isFile() || stat.size === 0) {
+      throw new Error(`Downloaded payload is missing, empty, or not a regular file: ${remoteName}`);
+    }
+    if (Number.isSafeInteger(options.expectedSize) && options.expectedSize > 0 && stat.size !== options.expectedSize) {
+      throw new Error(`Downloaded ${remoteName} has ${stat.size} bytes, expected ${options.expectedSize}`);
+    }
+
+    // Another sync may have added the same name while this download ran.
+    if (fs.existsSync(targetLocal) && !overwrite) {
+      return {
+        ok: true,
+        skipped: true,
+        message: `Skipped ${remoteName}; file was added locally while download was running`,
+        ps5_addr: addr,
+        remotePath: targetRemote,
+        localPath: targetLocal,
+        payload: remoteName,
+        jobId
+      };
+    }
+
+    let backupPath = null;
+    if (fs.existsSync(targetLocal)) {
+      if (!fs.lstatSync(targetLocal).isFile()) {
+        throw new Error(`Cannot overwrite a non-file payload: ${remoteName}`);
+      }
+      fs.mkdirSync(payloadUpdateBackupDir, { recursive: true });
+      backupPath = path.join(
+        payloadUpdateBackupDir,
+        `${Date.now()}-from-ps5-${crypto.randomUUID().slice(0, 8)}-${remoteName}`
+      );
+      fs.copyFileSync(targetLocal, backupPath, fs.constants.COPYFILE_EXCL);
+    }
+
+    // Both paths are inside the same payload directory/mount: an atomic
+    // rename puts a fully-downloaded file into the live library.
+    fs.renameSync(stagedFile, targetLocal);
+
+    return {
+      ok: true,
+      skipped: false,
+      message: `Imported ${remoteName} from PS5${backupPath ? ' (previous version backed up)' : ''}`,
+      ps5_addr: addr,
+      remotePath: targetRemote,
+      localPath: targetLocal,
+      payload: remoteName,
+      bytes: stat.size,
+      sizeLabel: formatDashboardSize(stat.size),
+      backup: backupPath ? path.basename(backupPath) : null,
+      jobId,
+      job
+    };
+  } finally {
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+  }
+}
+
+async function importPs5PayloadFromPayloadManager(remotePath, options = {}) {
+  const host = getPs5PayloadManagerHost(options.host);
+  const remoteRoot = normalizeRemoteFsPath(options.remoteRoot || ps5PayloadManagerRemoteDir || '/data/pldmgr/payloads');
+  const targetRemote = ensureRemotePathInsideRoot(remoteRoot, remotePath);
+  const filename = getRemotePayloadLocalFilename(targetRemote);
+  const localPath = resolvePs5PayloadPath(filename);
+  const overwrite = options.overwrite === true || String(options.overwrite || '').toLowerCase() === 'true';
+
+  if (fs.existsSync(localPath) && !overwrite) {
+    return {
+      ok: true,
+      skipped: true,
+      message: `Skipped ${filename}; already exists on server`,
+      remotePath: targetRemote,
+      localPath,
+      payload: filename
+    };
+  }
+
+  const result = await ps5UploadTransferFileFromPs5(targetRemote, localPath, host, {
+    remoteRoot,
+    overwrite,
+    expectedSize: options.expectedSize
+  });
+
+  return {
+    ...result,
+    overwrite,
+    skipped: result.skipped === true
+  };
+}
+
+async function importAllPs5PayloadsFromPayloadManager(options = {}) {
+  const remote = await getPs5RemotePayloadFiles(options);
+  const overwrite = options.overwrite === true || String(options.overwrite || '').toLowerCase() === 'true';
+  const results = [];
+
+  for (const payload of remote.payloads) {
+    try {
+      const localPath = resolvePs5PayloadPath(payload.localName);
+
+      if (fs.existsSync(localPath) && !overwrite) {
+        results.push({
+          ok: true,
+          skipped: true,
+          payload: payload.localName,
+          remotePath: payload.path,
+          message: `Skipped ${payload.localName}; already exists`
+        });
+        continue;
+      }
+
+      const imported = await importPs5PayloadFromPayloadManager(payload.path, {
+        ...options,
+        remoteRoot: remote.remoteRoot,
+        overwrite,
+        expectedSize: payload.size
+      });
+
+      results.push(imported);
+    } catch (error) {
+      results.push({
+        ok: false,
+        error: error.message,
+        payload: payload.localName || payload.name,
+        remotePath: payload.path
+      });
+    }
+  }
+
+  const imported = results.filter((item) => item.ok && !item.skipped);
+  const skipped = results.filter((item) => item.ok && item.skipped);
+  const failed = results.filter((item) => !item.ok);
+
+  return {
+    ok: failed.length === 0,
+    message: `Imported ${imported.length}, skipped ${skipped.length}, failed ${failed.length}`,
+    ps5_addr: remote.ps5_addr,
+    remoteRoot: remote.remoteRoot,
+    importedCount: imported.length,
+    skippedCount: skipped.length,
+    failedCount: failed.length,
+    results,
+    payloads: getPs5Payloads()
+  };
+}
+
+
 function getPayloadManagerFolderName(filename) {
   return path.parse(safePs5PayloadFilename(filename)).name
     .replace(/[<>:"\\|?*\x00-\x1F]/g, '_')
@@ -3109,14 +4153,18 @@ async function syncPs5PayloadToPayloadManager(filename, options = {}) {
   const addr = normalizePs5UploadAddr(options.ps5uploadAddr || host);
   const managerUrl = getPs5PayloadManagerUrl(host);
   const safeName = path.basename(filepath);
-  const folderName = getPayloadManagerFolderName(safeName);
-  const remoteRoot = String(options.remoteRoot || ps5PayloadManagerRemoteDir || '/data/pldmgr/payloads').replace(/\/+$/, '') || '/data/pldmgr/payloads';
-  const remoteFolder = `${remoteRoot}/${folderName}`;
+  // PKGSENDER_LOCAL_META_SYNC_V1: payload-manager installs live under local/<payload-id>/.
+  // Strip common version suffixes to match the PS5 manager's stable folder names.
+  const folderName = options.stableFolderName || (getPayloadManagerFolderName(safeName)
+    .replace(/(?:[_-]v?\d+(?:\.\d+)*(?:[_-]\d+(?:\.\d+)*)?)$/i, '') || getPayloadManagerFolderName(safeName));
+  const baseRoot = normalizeRemoteFsPath(options.remoteRoot || ps5PayloadManagerRemoteDir || '/data/pldmgr/payloads');
+  const localRoot = baseRoot.endsWith('/local') ? baseRoot : `${baseRoot}/local`;
+  const remoteFolder = `${localRoot}/${folderName}`;
   const remotePath = `${remoteFolder}/${safeName}`;
+  const metadataRemotePath = `${remoteFolder}/meta.json`;
   const fileSize = fs.statSync(filepath).size;
 
-  await ps5UploadMkdir(addr, remoteRoot).catch(() => {});
-  await ps5UploadMkdir(addr, remoteFolder).catch(() => {});
+  await ps5UploadMkdirp(addr, remoteFolder);
 
   // Do not use /api/ps5/fs/write-bytes for payloads. It base64-encodes the whole file
   // and ps5upload rejects larger bodies with body_too_large. Use the streaming transfer
@@ -3139,6 +4187,61 @@ async function syncPs5PayloadToPayloadManager(filename, options = {}) {
 
   const transferJob = await ps5UploadPollJob(jobId, Math.max(120000, Math.ceil(fileSize / 1024 / 1024) * 30000), () => {});
 
+  // Write metadata beside the local ELF so PS5Upload can access both through
+  // the same mounted payload directory. Never modify a different payload's metadata.
+  const metadata = {
+    schema: 2,
+    kind: 'local',
+    filename: safeName,
+    installed_at: new Date().toISOString().replace(/\.\d{3}Z$/, '+0000'),
+    origin: 'web_upload',
+    origin_detail: ''
+  };
+  const metadataSource = path.join(
+    path.dirname(filepath),
+    `.pkgsender-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.meta.json`
+  );
+  let metadataJob;
+  try {
+    fs.writeFileSync(metadataSource, JSON.stringify(metadata, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    const metadataStart = await ps5UploadFetchJson('/api/transfer/file', {
+      method: 'POST',
+      body: JSON.stringify({ src: metadataSource, dest: metadataRemotePath, addr, tx_id: null })
+    }, 30000);
+    const metadataJobId = metadataStart.job_id || metadataStart.jobId || metadataStart.id || metadataStart.job;
+    if (!metadataJobId) {
+      throw new Error(`PS5Upload did not return a metadata transfer job id: ${JSON.stringify(metadataStart)}`);
+    }
+    metadataJob = await ps5UploadPollJob(metadataJobId, 120000, () => {});
+  } finally {
+    try { fs.unlinkSync(metadataSource); } catch (_) { /* cleanup best effort */ }
+  }
+
+  // Verify both new files in the exact local folder before touching old versions.
+  const remoteEntries = (await ps5UploadListDir(addr, remoteFolder)).entries;
+  const syncedElf = remoteEntries.find((e) => !e.isDir && e.name === safeName);
+  const syncedMetadata = remoteEntries.find((e) => !e.isDir && e.name === 'meta.json');
+  if (!syncedElf || syncedElf.size !== fileSize || !syncedMetadata || syncedMetadata.size === 0) {
+    throw new Error('Uploaded ELF or metadata could not be verified; old version was NOT deleted.');
+  }
+  const removedOld = [];
+  if (options.cleanupOldLocal && options.oldName && options.oldName !== safeName) {
+    const oldName = safePs5PayloadFilename(options.oldName);
+    if (oldName !== options.oldName) throw new Error('Unsafe old payload name.');
+    const oldEntry = remoteEntries.find((e) => !e.isDir && e.name === oldName);
+    if (oldEntry) {
+      // Only remove an exact previous filename inside this local payload folder.
+      // Repository-managed copies under /repo are deliberately untouched.
+      const oldRemotePath = ensureRemotePathInsideRoot(localRoot, `${remoteFolder}/${oldName}`);
+      await ps5UploadDeletePath(addr, oldRemotePath);
+      const remaining = (await ps5UploadListDir(addr, remoteFolder)).entries;
+      if (remaining.some((e) => !e.isDir && e.name === oldName)) {
+        throw new Error('Previous local ELF remains on PS5 after cleanup; inspect manually.');
+      }
+      removedOld.push(oldRemotePath);
+    }
+  }
+
   let managerList = null;
 
   try {
@@ -3160,6 +4263,8 @@ async function syncPs5PayloadToPayloadManager(filename, options = {}) {
     sizeLabel: formatDashboardSize(fileSize),
     jobId,
     transferJob,
+    removedOld,
+    metadataRemotePath,
     managerList
   };
 }
@@ -3372,6 +4477,134 @@ function countFilesRecursive(dir) {
   return listFilesRecursive(dir).length;
 }
 
+function ensureSimpleHomebrewName(name) {
+  const value = String(name || '').trim();
+  if (!/^[a-zA-Z0-9._ -]{1,180}$/.test(value) || value === '.' || value === '..') {
+    throw new Error('Invalid homebrew name.');
+  }
+  if (safeHomebrewFolderName(value) !== value) {
+    throw new Error('Homebrew folder name cannot be mapped to local storage safely.');
+  }
+  return value;
+}
+
+function readHomebrewSources() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(ps5HomebrewSourcesFile, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw new Error('Cannot read homebrew source settings: ' + error.message);
+  }
+}
+
+function saveHomebrewSources(sources) {
+  ensurePs5HomebrewDirs();
+  const temporary = ps5HomebrewSourcesFile + '.tmp-' + process.pid;
+  fs.writeFileSync(temporary, JSON.stringify(sources, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(temporary, ps5HomebrewSourcesFile);
+}
+
+async function getHomebrewGithubRelease(repo) {
+  const ownerRepo = validatePayloadRepo(repo);
+  const cache = homebrewReleaseCache.get(ownerRepo);
+  if (cache && cache.until > Date.now()) return cache.data;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await fetch('https://api.github.com/repos/' + ownerRepo + '/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PKGsender-Homebrew-Updater' },
+      signal: controller.signal
+    });
+    if (!response.ok) throw new Error('GitHub release lookup HTTP ' + response.status + (response.status === 403 ? ' (possibly rate limited)' : ''));
+    const json = await response.json();
+    const assets = (Array.isArray(json.assets) ? json.assets : [])
+      .filter((a) => /\.zip$/i.test(a.name || '') && a.size > 0 && a.size <= 500 * 1024 * 1024)
+      .map((a) => ({ name: a.name, size: a.size, url: a.browser_download_url, digest: a.digest || '' }))
+      .filter((a) => a.url && a.url.startsWith('https://github.com/' + ownerRepo + '/releases/download/'));
+    const data = { tag: String(json.tag_name || ''), url: String(json.html_url || ''), assets };
+    homebrewReleaseCache.set(ownerRepo, { until: Date.now() + 10 * 60 * 1000, data });
+    return data;
+  } finally { clearTimeout(timer); }
+}
+
+function chooseHomebrewAssets(release, source) {
+  const hint = String(source.assetHint || '').toLowerCase().trim();
+  return release.assets.filter((a) => !hint || a.name.toLowerCase().includes(hint));
+}
+
+async function downloadHomebrewZipIntoFolder(asset, folderName) {
+  ensurePs5HomebrewDirs();
+  const folder = ensureSimpleHomebrewName(folderName);
+  const tempZip = path.join(ps5HomebrewTmpDir, 'github-' + crypto.randomBytes(10).toString('hex') + '.zip');
+  const stagedDir = path.join(ps5HomebrewTmpDir, 'stage-' + crypto.randomBytes(10).toString('hex'));
+  fs.mkdirSync(stagedDir, { recursive: true });
+  try {
+    const response = await fetch(asset.url, { signal: AbortSignal.timeout(180000) });
+    if (!response.ok || !response.body) throw new Error('GitHub download failed: HTTP ' + response.status);
+    const length = Number(response.headers.get('content-length') || 0);
+    if (length > 500 * 1024 * 1024) throw new Error('ZIP file is too large.');
+    const handle = fs.openSync(tempZip, 'wx', 0o600);
+    let total = 0;
+    const digest = crypto.createHash('sha256');
+    try {
+      for await (const chunk of response.body) {
+        total += chunk.length;
+        if (total > 500 * 1024 * 1024) throw new Error('ZIP download exceeds 500 MB limit.');
+        fs.writeSync(handle, chunk);
+        digest.update(chunk);
+      }
+    } finally { fs.closeSync(handle); }
+    if (asset.size && total !== asset.size) throw new Error('Downloaded ZIP size does not match GitHub metadata.');
+    const expected = String(asset.digest || '').match(/^sha256:([a-f0-9]{64})$/i);
+    if (expected && digest.digest('hex').toLowerCase() !== expected[1].toLowerCase()) throw new Error('ZIP SHA-256 mismatch.');
+    // Reject ZIP path traversal before allowing unzip to write any files.
+    const listing = await new Promise((resolve, reject) => execFile('unzip', ['-Z', '-1', tempZip], { timeout: 30000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => error ? reject(new Error('Cannot inspect ZIP: ' + (stderr || error.message))) : resolve(stdout)));
+    const names = listing.split('\n').filter(Boolean);
+    if (!names.length || names.length > 10000) throw new Error('ZIP has an invalid number of entries.');
+    for (const rawName of names) {
+      const normalized = rawName.replace(/\\/g, '/');
+      if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized) || normalized.split('/').includes('..') || normalized.includes('\0')) {
+        throw new Error('Unsafe ZIP path: ' + rawName.slice(0, 100));
+      }
+    }
+    await new Promise((resolve, reject) => execFile('unzip', ['-q', '-o', tempZip, '-d', stagedDir], { timeout: 120000 }, (error, stdout, stderr) => error ? reject(new Error('ZIP extraction failed: ' + (stderr || error.message))) : resolve()));
+    // Refuse absolute paths, symlinks, and traversal output. Never follow links outside staging.
+    const pending = [stagedDir];
+    let files = 0, bytes = 0;
+    while (pending.length) {
+      const dir = pending.pop();
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        const stat = fs.lstatSync(full);
+        if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) throw new Error('ZIP contains an unsupported link or special file.');
+        if (stat.isDirectory()) pending.push(full);
+        else { files++; bytes += stat.size; if (files > 10000 || bytes > 2 * 1024 ** 3) throw new Error('Extracted ZIP exceeds safety limit.'); }
+      }
+    }
+    if (!files) throw new Error('ZIP did not contain any files.');
+    const detected = findBestHomebrewFolder(stagedDir, folder);
+    const destination = resolvePs5HomebrewAppPath(folder);
+    const backupDir = path.join(ps5HomebrewDir, 'backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const backup = path.join(backupDir, folder + '.bak-' + new Date().toISOString().replace(/[:.]/g, '-'));
+    const stagedCopy = destination + '.incoming-' + crypto.randomBytes(5).toString('hex');
+    try {
+      copyDirectorySync(detected.sourcePath, stagedCopy);
+      if (fs.existsSync(destination)) fs.renameSync(destination, backup);
+      fs.renameSync(stagedCopy, destination);
+    } catch (error) {
+      fs.rmSync(stagedCopy, { recursive: true, force: true });
+      if (!fs.existsSync(destination) && fs.existsSync(backup)) fs.renameSync(backup, destination);
+      throw error;
+    }
+    return { name: folder, fileCount: files, size: bytes, backup: fs.existsSync(backup) ? backup : '' };
+  } finally {
+    fs.rmSync(tempZip, { force: true });
+    fs.rmSync(stagedDir, { recursive: true, force: true });
+  }
+}
+
 function getPs5HomebrewApps() {
   ensurePs5HomebrewDirs();
 
@@ -3387,6 +4620,7 @@ function getPs5HomebrewApps() {
       return {
         name,
         titleId: titleIdMatch ? titleIdMatch[0].toUpperCase() : '',
+        titleName: readLocalHomebrewTitle(name),
         size: getDirectorySizeBytes(appPath),
         sizeLabel: formatDashboardSize(getDirectorySizeBytes(appPath)),
         fileCount: countFilesRecursive(appPath),
@@ -3765,6 +4999,127 @@ async function ps5UploadListRemoteFiles(addr, remoteRoot, allowedExtensions = []
   return results;
 }
 
+// Display name comes from the app's metadata, not its PPSA directory name.
+const homebrewTitleCache = new Map();
+function extractHomebrewTitle(param) {
+  if (!param || typeof param !== 'object') return '';
+  const fields = [param.titleName, param.title_name, param.title, param?.localizedParameters?.titleName];
+  for (const value of fields) {
+    if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 180);
+  }
+  const localized = param.localizedParameters;
+  if (localized && typeof localized === 'object') {
+    for (const value of Object.values(localized)) {
+      if (typeof value?.titleName === 'string' && value.titleName.trim()) return value.titleName.trim().slice(0, 180);
+    }
+  }
+  return '';
+}
+function readLocalHomebrewTitle(name) {
+  const jsonPath = path.join(resolvePs5HomebrewAppPath(name), 'sce_sys', 'param.json');
+  try {
+    const stat = fs.lstatSync(jsonPath);
+    if (!stat.isFile() || stat.size > 1024 * 1024) return '';
+    return extractHomebrewTitle(JSON.parse(fs.readFileSync(jsonPath, 'utf8')));
+  } catch (_) { return ''; }
+}
+async function readPs5HomebrewTitle(name, addr) {
+  const localTitle = readLocalHomebrewTitle(name);
+  const cacheKey = addr + ':' + name;
+  const existing = homebrewTitleCache.get(cacheKey);
+  if (existing && existing.until > Date.now()) return { titleName: existing.titleName, from: existing.from };
+  const folder = ensureSimpleHomebrewName(name);
+  const root = ps5HomebrewRemoteRoot.replace(/\/+$/, '');
+  const remoteFile = `${root}/${folder}/sce_sys/param.json`;
+  // Read only a metadata file. Stage it outside the local library and limit its size.
+  ensurePs5HomebrewDirs();
+  const staging = fs.mkdtempSync(path.join(ps5HomebrewTmpDir, 'metadata-'));
+  try {
+    const start = await ps5UploadFetchJson('/api/transfer/download', {
+      method: 'POST',
+      body: JSON.stringify({ addr, src_path: remoteFile, dest_dir: staging, kind: 'file', unsafe_read: false })
+    }, 30000);
+    const jobId = extractPs5UploadJobId(start);
+    if (!jobId) throw new Error('PS5Upload did not return a job ID for homebrew metadata');
+    await ps5UploadPollJob(jobId, 120000);
+    const output = path.join(staging, 'param.json');
+    const stat = fs.lstatSync(output);
+    if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('Invalid PS5 param.json');
+    const titleName = extractHomebrewTitle(JSON.parse(fs.readFileSync(output, 'utf8'))) || localTitle;
+    homebrewTitleCache.set(cacheKey, { titleName, from: titleName ? 'PS5 param.json' : 'unknown', until: Date.now() + 6 * 3600000 });
+    return { titleName, from: 'PS5 param.json' };
+  } catch (error) {
+    if (localTitle) return { titleName: localTitle, from: 'local param.json' };
+    return { titleName: '', from: 'unavailable' };
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+async function syncPs5HomebrewFromConsole(name, addr) {
+  ensurePs5HomebrewDirs();
+  const folder = ensureSimpleHomebrewName(name);
+  const root = normalizeRemoteFsPath(ps5HomebrewRemoteRoot);
+  const remote = ensureRemotePathInsideRoot(root, `${root}/${folder}`);
+  const listing = await ps5UploadListDir(addr, root, { limit: 10000 });
+  const entry = listing.entries.find((item) => item.name === folder && item.path === remote);
+  if (!entry || !entry.isDir) throw new Error('PS5 homebrew directory not found: ' + remote);
+  const stage = fs.mkdtempSync(path.join(ps5HomebrewTmpDir, 'from-ps5-'));
+  const destination = resolvePs5HomebrewAppPath(folder);
+  const backupDir = path.join(ps5HomebrewDir, 'backups');
+  fs.mkdirSync(backupDir, { recursive: true });
+  try {
+    const start = await ps5UploadFetchJson('/api/transfer/download', {
+      method: 'POST',
+      body: JSON.stringify({ addr, src_path: remote, dest_dir: stage, kind: 'folder', unsafe_read: false })
+    }, 30000);
+    const jobId = extractPs5UploadJobId(start);
+    if (!jobId) throw new Error('PS5Upload did not return a directory download job ID: ' + JSON.stringify(start));
+    await ps5UploadPollJob(jobId, 3600000);
+    // PS5Upload appends the folder basename to dest_dir for directory downloads.
+    let downloaded = path.join(stage, folder);
+    if (!fs.existsSync(downloaded)) {
+      // Some engines place directory contents directly inside dest_dir.
+      const entries = fs.readdirSync(stage);
+      if (entries.length && entries.every((x) => x !== folder)) downloaded = stage;
+    }
+    if (!fs.existsSync(downloaded) || !fs.lstatSync(downloaded).isDirectory()) {
+      throw new Error('PS5Upload completed but did not create an app directory.');
+    }
+    // Reject links and special files. Do not copy partial or untrusted trees.
+    const pending = [downloaded];
+    let files = 0, bytes = 0;
+    while (pending.length) {
+      const directory = pending.pop();
+      for (const child of fs.readdirSync(directory)) {
+        const full = path.join(directory, child);
+        const stat = fs.lstatSync(full);
+        if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) {
+          throw new Error('Downloaded app contains a symlink or unsupported file: ' + child);
+        }
+        if (stat.isDirectory()) pending.push(full);
+        else { files++; bytes += stat.size; if (files > 100000) throw new Error('Too many files in homebrew download'); }
+      }
+    }
+    if (!files) throw new Error('PS5 download is empty. Existing local copy was not touched.');
+    const incoming = destination + '.incoming-' + crypto.randomBytes(5).toString('hex');
+    const backup = path.join(backupDir, folder + '.from-ps5-' + new Date().toISOString().replace(/[:.]/g, '-'));
+    let backedUp = false;
+    try {
+      copyDirectorySync(downloaded, incoming);
+      if (fs.existsSync(destination)) { fs.renameSync(destination, backup); backedUp = true; }
+      fs.renameSync(incoming, destination);
+    } catch (error) {
+      fs.rmSync(incoming, { recursive: true, force: true });
+      if (backedUp && !fs.existsSync(destination)) fs.renameSync(backup, destination);
+      throw error;
+    }
+    return { message: `Downloaded ${folder} from PS5 to local library (${files} files, ${formatDashboardSize(bytes)}).` + (backedUp ? ' Previous local copy backed up.' : ''), name: folder, files, bytes, backup: backedUp ? backup : '', jobId };
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
+}
+
 function getPs5RemoteHost(options = {}) {
   const host = String(options.host || process.env.PS5_ADDR || currentPS5ipadr || '').trim();
 
@@ -3877,8 +5232,7 @@ async function deletePs5sx2RemoteGame(remotePath, options = {}) {
 
 
 async function deletePs5HomebrewRemote(folderName, options = {}) {
-  const localPath = resolvePs5HomebrewAppPath(folderName);
-  const folder = path.basename(localPath);
+  const folder = ensureSimpleHomebrewName(folderName);
   const host = String(options.host || process.env.PS5_ADDR || currentPS5ipadr || '').trim();
 
   if (!isValidHost(host.replace(/:\d+$/, ''))) {
@@ -4167,7 +5521,7 @@ function renderPs5NavBar(active = '') {
   const subtitle = active === 'payloads'
     ? 'Upload, manage and send PS5 payloads'
     : active === 'homebrew'
-      ? 'Upload ZIP apps and deploy them through PS5Upload to /data/homebrew'
+      ? 'Upload ZIP folders or EXFAT files directly to /data/homebrew'
       : active === 'switch'
         ? 'Upload keys, firmware, updates and mods to /data/prosperoeden'
       : active === 'ps5sx2'
@@ -4361,11 +5715,12 @@ function renderPs5HomebrewPage() {
     }
 
     .homebrew-item {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 12px;
-      align-items: center;
-      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      align-items: stretch;
+      padding: 18px;
+      min-width: 0;
       border: 1px solid var(--border);
       background: var(--panel-2);
       border-radius: 18px;
@@ -4378,15 +5733,22 @@ function renderPs5HomebrewPage() {
     }
 
     .homebrew-name strong {
+      font-size: 1.12rem;
+      line-height: 1.35;
       overflow-wrap: anywhere;
     }
+    .homebrew-folder { font-size: .88rem; color: var(--muted); overflow-wrap: anywhere; }
+    .homebrew-title { font-weight: 850; }
+    .homebrew-name small { line-height: 1.45; overflow-wrap: anywhere; }
 
     .homebrew-actions {
       display: flex;
       gap: 8px;
       flex-wrap: wrap;
-      justify-content: flex-end;
+      justify-content: flex-start;
+      align-items: center;
     }
+    .homebrew-actions .btn { flex: 0 0 auto; }
 
     .status {
       min-height: 44px;
@@ -4423,8 +5785,8 @@ function renderPs5HomebrewPage() {
 
     @media (max-width: 900px) {
       .grid { grid-template-columns: 1fr; }
-      .homebrew-item { grid-template-columns: 1fr; }
-      .homebrew-actions { justify-content: flex-start; }
+      .homebrew-actions .btn { flex: 1 1 145px; white-space: normal; }
+      .homebrew-item { padding: 14px; }
     }
   </style>
 </head>
@@ -4436,8 +5798,7 @@ function renderPs5HomebrewPage() {
       <p class="eyebrow">PS5</p>
       <h1>Homebrew app manager</h1>
       <p class="muted">
-        Upload a ZIP that contains a homebrew folder, for example <strong>PPSA99008</strong>.
-        The app extracts it locally, then deploys it to <strong>/data/homebrew/&lt;folder&gt;</strong> through the integrated PS5Upload engine.
+        Live inventory from the PS5 <strong>/data/homebrew/</strong> directory. Download ZIP updates from GitHub, then use <strong>Sync to PS5</strong> to deploy. ZIP uploads are extracted and synced to an app folder; .exfat files are sent directly to /data/homebrew/.
       </p>
     </section>
 
@@ -4468,21 +5829,41 @@ function renderPs5HomebrewPage() {
 
         <hr style="border:0;border-top:1px solid rgba(255,255,255,.12);margin:18px 0">
 
+        <p class="eyebrow">Reverse sync</p>
+        <h2>Sync homebrews from PS5</h2>
+        <div class="help-box">
+          Copy installed homebrew folders from <strong>/data/homebrew/</strong> on the PS5
+          into this server's local homebrew library. Nothing is deleted on your PS5.
+        </div>
+        <label class="checkrow" for="overwriteHomebrewFromPs5">
+          <input id="overwriteHomebrewFromPs5" type="checkbox">
+          <span>Overwrite existing local homebrews (with backups). Leave unchecked to download only missing folders.</span>
+        </label>
+        <button class="btn secondary" id="syncAllHomebrewFromPs5Btn" type="button">
+          <i class="fa-solid fa-download"></i> Sync from PS5 to server
+        </button>
+        <div class="status" id="bulkHomebrewStatus" aria-live="polite" style="display:none"></div>
+
+        <hr style="border:0;border-top:1px solid rgba(255,255,255,.12);margin:18px 0">
+
         <p class="eyebrow">Upload</p>
-        <h2>Add homebrew ZIP</h2>
+        <h2>Add homebrew ZIP or EXFAT</h2>
 
         <div class="field">
-          <label for="homebrewFile">Homebrew ZIP</label>
-          <input id="homebrewFile" type="file" accept=".zip">
+          <label for="homebrewFile">Homebrew ZIP / EXFAT file</label>
+          <input id="homebrewFile" type="file" accept=".zip,.exfat">
         </div>
 
         <button class="btn green" id="uploadBtn" type="button">
           <i class="fa-solid fa-upload"></i>
-          Upload and extract
+          Upload to PS5
         </button>
-
+        <label class="checkrow" for="overwriteHomebrewOnPs5">
+          <input id="overwriteHomebrewOnPs5" type="checkbox">
+          <span>Overwrite matching files or app folders already on PS5. Unchecked by default.</span>
+        </label>
         <p class="muted" style="margin-top:12px">
-          Max upload size: ${escapeHtml(uploadLimit)}.
+          ZIP limit: ${escapeHtml(uploadLimit)}. EXFAT limit: ${escapeHtml(process.env.PS5_HOMEBREW_EXFAT_LIMIT_GB || '32')} GB. ZIP → /data/homebrew/&lt;folder&gt;/ · EXFAT → /data/homebrew/&lt;filename&gt;.exfat.
         </p>
 
         <div class="status" id="statusBox">Ready.</div>
@@ -4492,7 +5873,7 @@ function renderPs5HomebrewPage() {
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
           <div>
             <p class="eyebrow">Library</p>
-            <h2 style="margin:0">Extracted homebrew apps</h2>
+            <h2 style="margin:0">Installed PS5 homebrew &amp; local library</h2>
           </div>
           <button class="btn secondary" id="refreshBtn" type="button">
             <i class="fa-solid fa-rotate"></i>
@@ -4513,7 +5894,11 @@ function renderPs5HomebrewPage() {
       var statusBox = document.getElementById('statusBox');
       var uploadBtn = document.getElementById('uploadBtn');
       var refreshBtn = document.getElementById('refreshBtn');
+      var syncAllBtn = document.getElementById('syncAllHomebrewFromPs5Btn');
+      var syncAllOverwrite = document.getElementById('overwriteHomebrewFromPs5');
+      var bulkStatus = document.getElementById('bulkHomebrewStatus');
       var fileInput = document.getElementById('homebrewFile');
+      var overwriteHomebrewOnPs5 = document.getElementById('overwriteHomebrewOnPs5');
       var hostInput = document.getElementById('ps5Host');
       var portInput = document.getElementById('ps5Port');
       var remoteRootInput = document.getElementById('remoteRoot');
@@ -4574,120 +5959,249 @@ function renderPs5HomebrewPage() {
         return '/api/ps5/homebrew/apps/' + encodeURIComponent(app.name) + '/' + action;
       }
 
+      var titleLookupQueue = [];
+      var titleLookupActive = 0;
+      function queueHomebrewTitleLookup(app, target) {
+        titleLookupQueue.push({ app: app, target: target });
+        function runNext() {
+          while (titleLookupActive < 2 && titleLookupQueue.length) {
+            var task = titleLookupQueue.shift();
+            titleLookupActive++;
+            (function (one) {
+              requestJson(appActionUrl(one.app, 'title') + '?host=' + encodeURIComponent(hostInput.value.trim()))
+                .then(function (data) { if (data.titleName && one.target) one.target.textContent = data.titleName; })
+                .catch(function () {})
+                .finally(function () { titleLookupActive--; runNext(); });
+            })(task);
+          }
+        }
+        runNext();
+      }
+
       function renderApps(apps) {
         if (!listEl) return;
-
         listEl.innerHTML = '';
-
         if (!apps.length) {
-          listEl.innerHTML = '<div class="empty">No homebrew apps extracted yet.</div>';
+          listEl.innerHTML = '<div class="empty">No entries found in /data/homebrew/ or local library.</div>';
           return;
         }
-
         apps.forEach(function (app) {
           var item = document.createElement('div');
           item.className = 'homebrew-item';
-
-          var title = app.titleId ? app.name + ' · ' + app.titleId : app.name;
-          var meta = app.sizeLabel + ' · ' + app.fileCount + ' file(s) · Modified ' + new Date(app.modifiedAt).toLocaleString();
-
+          var local = app.localInfo;
+          var source = app.source || {};
+          var meta = (app.installed ? 'Installed on PS5' : 'Not installed') + ' · ' +
+            (app.isDir ? 'Folder' : 'File') + ' · ' +
+            (local ? ('Local: ' + local.sizeLabel + ' / ' + local.fileCount + ' files') : 'No local copy') +
+            (source.installedTag ? ' · Synced: ' + source.installedTag : '');
           item.innerHTML =
             '<div class="homebrew-name">' +
-              '<strong>' + escapeText(title) + '</strong>' +
+              '<strong class="homebrew-title" data-title>' + escapeText(app.titleName || app.name) + '</strong>' +
+              '<div class="homebrew-folder">' + (app.isDir ? 'Folder: ' : 'File: ') + escapeText(app.name) + (app.titleId && app.titleId !== app.name ? ' · ID: ' + escapeText(app.titleId) : '') + '</div>' +
               '<small class="muted">' + escapeText(meta) + '</small>' +
+              (source.repo ? '<small class="muted">GitHub: ' + escapeText(source.repo) + ' · Asset: ' + escapeText(source.assetHint || 'any ZIP') + '</small>' : '') +
             '</div>' +
             '<div class="homebrew-actions">' +
-              '<button class="btn green" type="button" data-action="deploy"><i class="fa-solid fa-cloud-arrow-up"></i> Deploy via PS5Upload</button>' +
-              '<button class="btn red" type="button" data-action="delete-remote"><i class="fa-solid fa-trash-can-arrow-up"></i> Delete from PS5</button>' +
-              '<button class="btn secondary" type="button" data-action="delete"><i class="fa-solid fa-trash"></i> Delete local</button>' +
+              '<button class="btn secondary" type="button" data-action="source" ' + (!app.isDir ? 'disabled' : '') + '>Set source</button>' +
+              '<button class="btn secondary" type="button" data-action="check" ' + (!app.isDir ? 'disabled' : '') + '>Check updates</button>' +
+              '<button class="btn green" type="button" data-action="download" ' + (!app.isDir ? 'disabled' : '') + '>Download update</button>' +
+              '<button class="btn green" type="button" data-action="sync" ' + (!app.local || !app.isDir ? 'disabled' : '') + '>Sync to PS5</button>' +
+
+              (app.installed ? '<button class="btn red" type="button" data-action="delete-remote">Delete from PS5</button>' : '') +
+              (app.local ? '<button class="btn secondary" type="button" data-action="delete">Delete local</button>' : '') +
             '</div>';
+          item.querySelector('[data-action="source"]').onclick = function () { setSource(app); };
+          item.querySelector('[data-action="check"]').onclick = function () { checkUpdate(app); };
+          item.querySelector('[data-action="download"]').onclick = function () { downloadUpdate(app); };
+          item.querySelector('[data-action="sync"]').onclick = function () { syncHomebrew(app); };
 
-          item.querySelector('[data-action="deploy"]').addEventListener('click', function () {
-            deployApp(app);
-          });
-
-          item.querySelector('[data-action="delete-remote"]').addEventListener('click', function () {
-            deleteRemoteApp(app);
-          });
-
-          item.querySelector('[data-action="delete"]').addEventListener('click', function () {
-            deleteApp(app);
-          });
-
+          if (app.installed && app.isDir && !app.titleName && /^[a-zA-Z0-9._ -]{1,180}$/.test(app.name)) {
+            var titleTarget = item.querySelector('[data-title]');
+            queueHomebrewTitleLookup(app, titleTarget);
+          }
+          var remoteDeleteButton = item.querySelector('[data-action="delete-remote"]');
+          if (remoteDeleteButton) remoteDeleteButton.onclick = function () { deleteRemoteApp(app); };
+          var deleteButton = item.querySelector('[data-action="delete"]');
+          if (deleteButton) deleteButton.onclick = function () { deleteApp(app); };
           listEl.appendChild(item);
         });
       }
 
       function loadApps() {
-        setStatus('Loading homebrew app list...');
-        return requestJson('/api/ps5/homebrew/apps')
+        setStatus('Reading PS5 /data/homebrew/ via PS5Upload...');
+        return requestJson('/api/ps5/homebrew/apps?host=' + encodeURIComponent(hostInput.value.trim()))
           .then(function (data) {
             renderApps(data.apps || []);
-            setStatus('Ready.');
+            setStatus('Found ' + (data.apps || []).length + ' homebrew entries. Installed apps are read live from your PS5.', 'success');
           })
-          .catch(function (error) {
-            setStatus(error.message, 'error');
-          });
+          .catch(function (error) { setStatus(error.message, 'error'); });
+      }
+
+      function setSource(app) {
+        var repo = prompt('GitHub owner/repo or full repository URL for ' + app.name, app.source?.repo || '');
+        if (repo === null) return;
+        var assetHint = prompt('ZIP asset filename or prefix (blank matches all ZIP assets)', app.source?.assetHint || '');
+        if (assetHint === null) return;
+        requestJson(appActionUrl(app, 'source'), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ repo: repo, assetHint: assetHint })
+        }).then(function () { setStatus('GitHub source saved for ' + app.name, 'success'); loadApps(); })
+          .catch(function (error) { setStatus(error.message, 'error'); });
+      }
+
+      function checkUpdate(app) {
+        setStatus('Checking GitHub release for ' + app.name + '...');
+        return requestJson(appActionUrl(app, 'updates/check')).then(function (data) {
+          var assets = (data.candidates || []).map(function (a) { return a.name; });
+          setStatus(app.name + NL + 'Installed: ' + data.installed + NL +
+            'Latest release: ' + data.latest + NL + 'Downloaded: ' + (data.downloaded || 'None') + NL +
+            'Matching ZIP assets: ' + (assets.join(', ') || 'None') +
+            (data.message ? NL + data.message : '') + NL + 'Status: ' + data.status, data.status === 'asset-missing' ? 'error' : 'success');
+          return data;
+        }).catch(function (error) { setStatus(error.message, 'error'); throw error; });
+      }
+
+      function downloadUpdate(app) {
+        checkUpdate(app).then(function (data) {
+          var matches = data.candidates || [];
+          if (!matches.length) return;
+          var chosen = matches[0].name;
+          if (matches.length > 1) {
+            var answer = prompt('Multiple ZIP assets found. Enter EXACT filename:\\n' + matches.map(function (a) { return a.name; }).join('\\n'), chosen);
+            if (answer === null) return;
+            if (!matches.some(function (a) { return a.name === answer; })) {
+              setStatus('Filename must match a listed ZIP asset exactly.', 'error'); return;
+            }
+            chosen = answer;
+          }
+          if (!confirm('Download and extract ' + chosen + ' into the local library for ' + app.name + '?\\nThis does not update the PS5 until you click Sync to PS5.')) return;
+          setStatus('Downloading ' + chosen + ' from GitHub...');
+          requestJson(appActionUrl(app, 'updates/download'), {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ asset: chosen })
+          }).then(function (result) { setStatus(result.message || 'Downloaded.', 'success'); loadApps(); })
+            .catch(function (error) { setStatus(error.message, 'error'); });
+        }).catch(function () {});
+      }
+
+      function syncAllHomebrewsFromPs5() {
+        var overwrite = Boolean(syncAllOverwrite && syncAllOverwrite.checked);
+        if (!confirm('Sync ALL installed homebrew folders from PS5 /data/homebrew/ to the server?\\n' +
+          (overwrite ? 'Existing local folders will be backed up and replaced.' : 'Existing local folders will be skipped.') +
+          '\\nNothing will be deleted from the PS5.')) return;
+        syncAllBtn.disabled = true;
+        if (bulkStatus) { bulkStatus.style.display = ''; bulkStatus.textContent = 'Starting whole-library sync...'; }
+        setStatus('Starting homebrew reverse sync...');
+        requestJson('/api/ps5/homebrew/sync-from-all', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ host: hostInput.value.trim(), overwrite: overwrite })
+        }).then(function (started) {
+          if (!started.jobId) throw new Error('No bulk sync job ID returned.');
+          var url = '/api/ps5/homebrew/sync-from-all/status?jobId=' + encodeURIComponent(started.jobId);
+          var poll = function () {
+            requestJson(url).then(function (state) {
+              var detail = (state.message || state.state) + NL +
+                'Processed: ' + state.processed + ' / ' + state.total +
+                ' · Downloaded: ' + state.downloaded +
+                ' · Skipped: ' + state.skipped + ' · Failed: ' + state.failed +
+                (state.current ? NL + 'Current: ' + state.current : '');
+              if (state.failures && state.failures.length) {
+                detail += NL + 'Failures: ' + state.failures.map(function (f) { return f.folder + ': ' + f.message; }).join('; ');
+              }
+              if (bulkStatus) { bulkStatus.textContent = detail; bulkStatus.className = 'status ' + (state.failed ? 'error' : ''); }
+              if (state.state !== 'running') {
+                syncAllBtn.disabled = false;
+                setStatus(detail, state.failed || state.state === 'error' ? 'error' : 'success');
+                loadApps(); return;
+              }
+              setTimeout(poll, 3000);
+            }).catch(function (error) {
+              syncAllBtn.disabled = false;
+              setStatus('Bulk sync status: ' + error.message, 'error');
+            });
+          };
+          poll();
+        }).catch(function (error) {
+          syncAllBtn.disabled = false;
+          setStatus(error.message, 'error');
+        });
+      }
+
+      function syncHomebrew(app) {
+        if (!app.local || !app.isDir) { setStatus('A local extracted homebrew directory is required.', 'error'); return; }
+        if (!confirm('Sync local ' + app.name + ' to ' + app.remotePath + '? Existing PS5 files with the same names will be overwritten. Other files are left untouched.')) return;
+        setStatus('Syncing ' + app.name + ' to PS5. This can take some time...');
+        requestJson(appActionUrl(app, 'sync'), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ host: hostInput.value.trim() })
+        }).then(function (result) { setStatus(result.message || 'Synced.', 'success'); loadApps(); })
+          .catch(function (error) { setStatus(error.message, 'error'); });
       }
 
       function uploadHomebrew() {
         var file = fileInput && fileInput.files && fileInput.files[0];
-
-        if (!file) {
-          setStatus('Choose a .zip file first.', 'error');
-          return;
+        if (!file) { setStatus('Choose a ZIP or EXFAT file first.', 'error'); return; }
+        var isExfat = /\\.exfat$/i.test(file.name);
+        if (!isExfat && !/\\.zip$/i.test(file.name)) {
+          setStatus('Only .zip and .exfat files are supported.', 'error'); return;
         }
-
-        if (!String(file.name || '').toLowerCase().endsWith('.zip')) {
-          setStatus('Choose a .zip file. Selected: ' + file.name, 'error');
-          return;
-        }
-
+        var overwrite = Boolean(overwriteHomebrewOnPs5 && overwriteHomebrewOnPs5.checked);
+        var destination = isExfat ? '/data/homebrew/' + file.name : '/data/homebrew/<extracted app folder>/';
+        if (!confirm('Upload ' + file.name + ' to the server and install to ' + destination + '?' +
+          (overwrite ? '\\nMatching existing PS5 content may be overwritten.' : '\\nExisting PS5 content will not be overwritten.'))) return;
         uploadBtn.disabled = true;
-        setStatus('Starting upload for ' + file.name + '...');
-
+        setStatus('Uploading ' + file.name + ' to the server...');
         var xhr = new XMLHttpRequest();
-
-        xhr.open('POST', '/api/ps5/homebrew/upload', true);
+        xhr.open('POST', isExfat ? '/api/ps5/homebrew/upload-exfat' : '/api/ps5/homebrew/upload', true);
         xhr.responseType = 'text';
         xhr.setRequestHeader('Content-Type', 'application/octet-stream');
         xhr.setRequestHeader('Accept', 'application/json');
         xhr.setRequestHeader('x-homebrew-filename', encodeURIComponent(file.name));
-
+        xhr.setRequestHeader('x-homebrew-overwrite', overwrite ? 'true' : 'false');
+        xhr.setRequestHeader('x-ps5-host', hostInput.value.trim());
         xhr.upload.onprogress = function (event) {
           if (event.lengthComputable && event.total > 0) {
-            var pct = Math.max(0, Math.min(100, Math.round((event.loaded / event.total) * 100)));
-            setStatus('Uploading ' + file.name + '... ' + pct + '%');
-          } else {
-            setStatus('Uploading ' + file.name + '...');
+            var pct = Math.round(event.loaded / event.total * 100);
+            setStatus('Uploading ' + file.name + ' to server: ' + pct + '%');
           }
         };
-
         xhr.onerror = function () {
           uploadBtn.disabled = false;
-          setStatus('Upload failed before the server answered. Check container logs and upload size limit.', 'error');
+          setStatus('Upload failed. Check reverse proxy limits and PKGsender logs.', 'error');
         };
-
         xhr.onload = function () {
-          uploadBtn.disabled = false;
-
           var data = {};
-          try {
-            data = xhr.responseText ? JSON.parse(xhr.responseText) : {};
-          } catch (error) {
-            data = { message: xhr.responseText || 'Invalid JSON response from server' };
-          }
-
-          if (xhr.status < 200 || xhr.status >= 300) {
-            setStatus(data.message || data.error || ('Upload failed with HTTP ' + xhr.status), 'error');
+          try { data = xhr.responseText ? JSON.parse(xhr.responseText) : {}; }
+          catch (error) { data = { message: xhr.responseText || 'Invalid server response' }; }
+          if (xhr.status < 200 || xhr.status >= 300 || !data.ok) {
+            uploadBtn.disabled = false;
+            setStatus(data.message || data.error || ('Upload failed: HTTP ' + xhr.status), 'error');
             return;
           }
-
-          setStatus(data.message || 'Homebrew ZIP uploaded and extracted.', 'success');
-          if (fileInput) fileInput.value = '';
-          loadApps();
+          if (!data.jobId) {
+            uploadBtn.disabled = false;
+            setStatus('Upload completed but no PS5 transfer job ID returned.', 'error');
+            return;
+          }
+          setStatus(data.message || 'PS5 transfer queued.');
+          var statusUrl = '/api/ps5/homebrew/upload/status?jobId=' + encodeURIComponent(data.jobId);
+          var poll = function () {
+            requestJson(statusUrl).then(function (job) {
+              setStatus(job.message || job.state, job.state === 'error' ? 'error' : '');
+              if (job.state === 'running') { setTimeout(poll, 2500); return; }
+              uploadBtn.disabled = false;
+              if (job.state === 'completed') {
+                if (fileInput) fileInput.value = '';
+                setStatus(job.message || 'Synced to PS5.', 'success');
+                loadApps();
+              }
+            }).catch(function (error) {
+              uploadBtn.disabled = false;
+              setStatus('PS5 transfer status error: ' + error.message, 'error');
+            });
+          };
+          poll();
         };
-
         xhr.send(file);
       }
 
@@ -4783,7 +6297,7 @@ function renderPs5HomebrewPage() {
         fileInput.addEventListener('change', function () {
           var file = fileInput.files && fileInput.files[0];
           if (file) {
-            setStatus('Selected ' + file.name + '. Click Upload and extract to continue.');
+            setStatus('Selected ' + file.name + '. Click Upload to PS5 to continue.');
           }
         });
       }
@@ -4792,6 +6306,13 @@ function renderPs5HomebrewPage() {
         uploadBtn.addEventListener('click', function (event) {
           event.preventDefault();
           uploadHomebrew();
+        });
+      }
+
+      if (syncAllBtn) {
+        syncAllBtn.addEventListener('click', function (event) {
+          event.preventDefault();
+          syncAllHomebrewsFromPs5();
         });
       }
 
@@ -6153,9 +7674,27 @@ ${renderPs5NavBar('payloads')}
           <input id="syncPayloadManager" type="checkbox" ${ps5PayloadManagerAutoSync ? 'checked' : ''}>
           <span>
             Sync new uploads to Payload Manager ${ps5PayloadManagerPort} automatically.
-            You can also sync any saved payload with the <strong>Sync Manager</strong> button.
+            You can also sync any saved payload with the <strong>Sync to PS5</strong> button.
           </span>
         </label>
+
+        <div class="help-box">
+          <strong>Reverse sync:</strong> copy newer payload files from
+          <strong>${escapeHtml(ps5PayloadManagerRemoteDir)}</strong> on the PS5 back into this server's payload folder.
+        </div>
+
+        <label class="checkrow" for="overwriteFromPs5">
+          <input id="overwriteFromPs5" type="checkbox">
+          <span>
+            Overwrite local server payloads if the same filename already exists.
+            Leave unchecked to only import missing files.
+          </span>
+        </label>
+
+        <button class="btn secondary" id="syncFromPs5Btn" type="button">
+          <i class="fa-solid fa-download"></i>
+          Sync from PS5 to server
+        </button>
 
         <hr style="border:0;border-top:1px solid rgba(255,255,255,.12);margin:18px 0">
 
@@ -6188,6 +7727,25 @@ ${renderPs5NavBar('payloads')}
         </div>
 
         <div class="payload-list" id="payloadList"></div>
+        <hr style="border:0;border-top:1px solid rgba(255,255,255,.12);margin:24px 0 18px">
+        <div class="topbar" style="margin-bottom:10px">
+          <div>
+            <p class="eyebrow">Version tracking</p>
+            <h2 style="margin:0">Payload updates</h2>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn secondary" id="checkPayloadUpdatesBtn" type="button"><i class="fa-solid fa-magnifying-glass"></i> Check for newer versions</button>
+            <button class="btn green" id="updateAllPayloadsBtn" type="button" disabled><i class="fa-solid fa-cloud-arrow-down"></i> Update all verified</button>
+          </div>
+        </div>
+        <p class="muted">Checks GitHub releases for each saved payload. Add the correct GitHub project for files not recognized. Only confirmed newer versions are included in Update all. Updates are downloaded, verified, synced to the PS5, and old local versions are removed only after successful synchronization. Repository-managed payloads are never deleted.</p>
+        <div class="status" id="payloadUpdateStatus">Not checked yet.</div>
+        <div id="payloadEngineVersion" class="muted" style="margin:12px 0"></div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+          <button class="btn secondary" id="updatePs5EngineBtn" type="button"><i class="fa-solid fa-rotate"></i> Update PS5Upload Engine</button>
+          <span class="muted" id="ps5EngineUpdateStatus" style="font-size:.85rem">Checking updater...</span>
+        </div>
+        <div class="payload-list" id="payloadUpdateList"></div>
       </article>
     </section>
   </main>
@@ -6201,9 +7759,189 @@ ${renderPs5NavBar('payloads')}
     const hostInput = document.getElementById('ps5Host');
     const portInput = document.getElementById('ps5Port');
     const syncPayloadManagerInput = document.getElementById('syncPayloadManager');
+    const syncFromPs5Btn = document.getElementById('syncFromPs5Btn');
+    const overwriteFromPs5Input = document.getElementById('overwriteFromPs5');
     const pldmgrLink = document.getElementById('pldmgrLink');
     const retroarchLink = document.getElementById('retroarchLink');
     const ps5FileWebuiLink = document.getElementById('ps5FileWebuiLink');
+
+
+    // Payload update checker: downloads and syncs verified files; never executes them.
+    const checkPayloadUpdatesBtn = document.getElementById('checkPayloadUpdatesBtn');
+    const updateAllPayloadsBtn = document.getElementById('updateAllPayloadsBtn');
+    const payloadUpdateStatus = document.getElementById('payloadUpdateStatus');
+    const payloadUpdateList = document.getElementById('payloadUpdateList');
+    const payloadEngineVersion = document.getElementById('payloadEngineVersion');
+    const updatePs5EngineBtn = document.getElementById('updatePs5EngineBtn');
+    const ps5EngineUpdateStatus = document.getElementById('ps5EngineUpdateStatus');
+    var engineUpdateBusy = false;
+
+    function refreshEngineUpdaterStatus() {
+      return requestJson('/api/ps5/engine-update/status').then(function (data) {
+        var state = data.state || 'idle';
+        ps5EngineUpdateStatus.textContent = data.message || state;
+        updatePs5EngineBtn.disabled = !data.configured || engineUpdateBusy || state === 'queued' || state === 'building' || state === 'restarting' || state === 'checking';
+        return data;
+      }).catch(function (error) {
+        ps5EngineUpdateStatus.textContent = 'Updater status unavailable: ' + error.message;
+      });
+    }
+
+    updatePs5EngineBtn.addEventListener('click', function () {
+      if (!confirm('Update the bundled PS5Upload engine using the latest official GitHub release? PKGsender and active PS5 transfers will be temporarily interrupted. The current Docker image will be saved for rollback.')) return;
+      engineUpdateBusy = true;
+      updatePs5EngineBtn.disabled = true;
+      ps5EngineUpdateStatus.textContent = 'Submitting update request...';
+      requestJson('/api/ps5/engine-update/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      }).then(function (result) {
+        ps5EngineUpdateStatus.textContent = result.message || 'Update queued';
+      }).catch(function (error) {
+        ps5EngineUpdateStatus.textContent = error.message;
+      }).finally(function () {
+        engineUpdateBusy = false;
+        refreshEngineUpdaterStatus();
+      });
+    });
+    refreshEngineUpdaterStatus();
+    setInterval(refreshEngineUpdaterStatus, 7000);
+
+    var checkedPayloadVersions = [];
+
+    function setUpdateStatus(message, bad) {
+      payloadUpdateStatus.textContent = message;
+      payloadUpdateStatus.className = 'status' + (bad ? ' error' : '');
+    }
+
+    function renderPayloadUpdateRows(data) {
+      checkedPayloadVersions = data.payloads || [];
+      payloadUpdateList.innerHTML = '';
+      var confirmed = checkedPayloadVersions.filter(function (row) { return row.status === 'update-available'; }).length;
+      updateAllPayloadsBtn.disabled = confirmed === 0;
+      var countMissing = checkedPayloadVersions.filter(function (row) { return row.status === 'source-needed'; }).length;
+      setUpdateStatus(checkedPayloadVersions.length + ' files checked; ' + confirmed + ' confirmed updates; ' + countMissing + ' need a GitHub source.', false);
+      var engine = data.engine || {};
+      payloadEngineVersion.innerHTML = '<strong>PS5Upload engine:</strong> ' + escapeText(engine.installed || 'Unknown') +
+        ' · <strong>Latest app release:</strong> ' + escapeText(engine.latest || 'Unknown') +
+        ' · <a href="https://github.com/phantomptr/ps5upload/releases/latest" target="_blank" rel="noopener" style="color:#93c5fd">Releases</a>' +
+        '<div style="font-size:.85rem">Updating the Docker engine and console helper is separate from payload-file updates.</div>';
+      if (!checkedPayloadVersions.length) {
+        payloadUpdateList.innerHTML = '<div class="empty">No saved payloads to check.</div>';
+      }
+      checkedPayloadVersions.forEach(function (row) {
+        var item = document.createElement('div');
+        item.className = 'payload-item';
+        var status = row.status.replace(/-/g, ' ');
+        var detail = row.message || '';
+        item.innerHTML = '<div class="payload-name"><strong>' + escapeText(row.name) + '</strong>' +
+          '<small class="muted">' + escapeText(status) + ' · Installed: ' + escapeText(row.current) +
+          ' · Latest: ' + escapeText(row.latest || 'Unknown') + '</small>' +
+          '<small class="muted">' + escapeText(row.repo || 'No source configured') +
+          (row.asset ? ' · ' + escapeText(row.asset) : '') + (detail ? ' · ' + escapeText(detail) : '') + '</small>' +
+          '</div><div class="payload-actions"><button class="btn secondary" type="button" data-action="source">Set source</button>' +
+          (row.releaseUrl ? '<a class="btn secondary" target="_blank" rel="noopener" href="' + escapeText(row.releaseUrl) + '">Release</a>' : '') +
+          ((row.status === 'update-available' || row.status === 'version-unknown') && row.asset ?
+            '<button class="btn green" data-action="update" type="button">' + (row.status === 'update-available' ? 'Update' : 'Review and update') + '</button>' : '') +
+          '</div>';
+        if (row.status === 'asset-ambiguous' && row.candidates && row.candidates.length > 1) {
+          var actions = item.querySelector('.payload-actions');
+          var select = document.createElement('select');
+          select.style.cssText = 'max-width:250px;padding:8px;border-radius:8px;background:#1f2937;color:white';
+          row.candidates.forEach(function (candidate) {
+            var option = document.createElement('option');
+            option.value = candidate.name;
+            option.textContent = candidate.name;
+            select.appendChild(option);
+          });
+          var chooseBtn = document.createElement('button');
+          chooseBtn.className = 'btn green';
+          chooseBtn.textContent = 'Update selected';
+          chooseBtn.addEventListener('click', function () {
+            var selected = select.value;
+            if (!confirm('Update ' + row.name + ' using ' + selected + ' and sync to PS5?')) return;
+            updatePayloadFromGitHub(row, true, selected, true).catch(function () {});
+          });
+          actions.appendChild(select);
+          actions.appendChild(chooseBtn);
+        }
+        item.querySelector('[data-action="source"]').addEventListener('click', function () {
+          var repo = prompt('Trusted GitHub repository for ' + row.name + ' (owner/repo). Clear to remove mapping.', row.repo || '');
+          if (repo === null) return;
+          var hint = repo.trim() ? prompt('Asset filename prefix (optional, e.g. BackPork or kstuff):', row.assetHint || '') : '';
+          if (hint === null) return;
+          requestJson('/api/ps5/payload-updates/source', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ filename: row.name, repo: repo.trim(), assetHint: hint || '' })
+          }).then(checkPayloadUpdates).catch(function (error) { setUpdateStatus(error.message, true); });
+        });
+        var updateBtn = item.querySelector('[data-action="update"]');
+        if (updateBtn) updateBtn.addEventListener('click', function () { updatePayloadFromGitHub(row); });
+        payloadUpdateList.appendChild(item);
+      });
+    }
+
+    function checkPayloadUpdates() {
+      checkPayloadUpdatesBtn.disabled = true;
+      updateAllPayloadsBtn.disabled = true;
+      setUpdateStatus('Checking local payloads and GitHub releases...', false);
+      return requestJson('/api/ps5/payload-updates/check').then(function (data) {
+        renderPayloadUpdateRows(data);
+        return data;
+      }).catch(function (error) {
+        setUpdateStatus(error.message, true);
+        throw error;
+      }).finally(function () { checkPayloadUpdatesBtn.disabled = false; });
+    }
+
+    function updatePayloadFromGitHub(row, skipConfirm, assetName, forceSelected) {
+      if (row.status !== 'update-available' && row.status !== 'version-unknown' && !(row.status === 'asset-ambiguous' && assetName)) {
+        return Promise.reject(new Error('No matching release for this payload.'));
+      }
+      if (!skipConfirm && !confirm('Download ' + (row.asset || 'the selected payload') + ' from ' + row.repo +
+          ' and sync the updated ELF to PS5? The old local version will be backed up and removed only after successful sync.')) return Promise.resolve(null);
+      setUpdateStatus('Downloading ' + row.name + ' from ' + row.repo + '...', false);
+      return requestJson('/api/ps5/payload-updates/apply', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: row.name, force: forceSelected === true || row.status === 'version-unknown', assetName: assetName || row.asset || '', host: getCleanPs5Host() })
+      }).then(function (result) {
+        setUpdateStatus(result.message || 'Payload updated on the server.', false);
+        return loadPayloads().then(function () { return result; });
+      }).catch(function (error) {
+        setUpdateStatus(error.message, true);
+        throw error;
+      });
+    }
+
+    function updateAllVerifiedPayloads() {
+      var updates = checkedPayloadVersions.filter(function (row) { return row.status === 'update-available'; });
+      if (!updates.length) return;
+      if (!confirm('Update ' + updates.length + ' verified payloads and sync each one to PS5? Original files will be backed up.')) return;
+      updateAllPayloadsBtn.disabled = true;
+      var done = 0;
+      var failed = [];
+      return updates.reduce(function (chain, row) {
+        return chain.then(function () {
+          setUpdateStatus('Updating ' + (done + 1) + '/' + updates.length + ': ' + row.name, false);
+          return updatePayloadFromGitHub(row, true).then(function () { done++; }).catch(function (error) {
+            failed.push(row.name + ': ' + error.message);
+          });
+        });
+      }, Promise.resolve()).then(function () {
+        return checkPayloadUpdates().then(function () {
+          setUpdateStatus('Updated ' + done + ' of ' + updates.length + ' payloads.' +
+            (failed.length ? ' Failed: ' + failed.join('; ') : '') + ' Successful updates were synced to PS5.', failed.length > 0);
+        });
+      });
+    }
+
+    checkPayloadUpdatesBtn.addEventListener('click', function () {
+      checkPayloadUpdates().catch(function () {});
+    });
+    updateAllPayloadsBtn.addEventListener('click', function () {
+      updateAllVerifiedPayloads().catch(function (error) { setUpdateStatus(error.message, true); });
+    });
 
     function getCleanPs5Host() {
       var host = hostInput && hostInput.value ? hostInput.value.trim() : '';
@@ -6330,7 +8068,7 @@ ${renderPs5NavBar('payloads')}
           '<div class="payload-actions">' +
             '<a class="btn secondary" href="' + escapeText(payload.downloadUrl) + '" download><i class="fa-solid fa-download"></i> Download</a>' +
             '<button class="btn green" type="button" data-action="send"><i class="fa-solid fa-paper-plane"></i> Send</button>' +
-            '<button class="btn secondary" type="button" data-action="sync"><i class="fa-solid fa-list-check"></i> Sync Manager</button>' +
+            '<button class="btn secondary" type="button" data-action="sync"><i class="fa-solid fa-list-check"></i> Sync to PS5</button>' +
             '<button class="btn red" type="button" data-action="delete"><i class="fa-solid fa-trash"></i> Delete</button>' +
           '</div>';
 
@@ -6382,6 +8120,47 @@ ${renderPs5NavBar('payloads')}
       }).catch(function (error) {
         setStatus(error.message, 'error');
         throw error;
+      });
+    }
+
+    function syncPayloadsFromPs5() {
+      var host = hostInput.value.trim();
+
+      if (!host) {
+        setStatus('Enter your PS5 IP first.', 'error');
+        return;
+      }
+
+      if (syncFromPs5Btn) {
+        syncFromPs5Btn.disabled = true;
+      }
+
+      var overwrite = overwriteFromPs5Input && overwriteFromPs5Input.checked;
+      setStatus('Syncing payloads from PS5 Payload Manager to this server...');
+
+      requestJson('/api/ps5/payloads/import-remote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host: host, overwrite: overwrite })
+      }).then(function (data) {
+        var lines = [];
+
+        if (Array.isArray(data.results)) {
+          data.results.forEach(function (item) {
+            var label = item.payload || item.remotePath || 'payload';
+            var status = item.ok ? (item.skipped ? 'SKIPPED' : 'IMPORTED') : 'ERROR';
+            lines.push(status + ': ' + label + (item.error ? ' - ' + item.error : ''));
+          });
+        }
+
+        setStatus((data.message || 'Sync finished.') + (lines.length ? '\\n' + lines.join('\\n') : ''), data.failedCount ? 'error' : 'success');
+        return loadPayloads();
+      }).catch(function (error) {
+        setStatus(error.message, 'error');
+      }).finally(function () {
+        if (syncFromPs5Btn) {
+          syncFromPs5Btn.disabled = false;
+        }
       });
     }
 
@@ -6463,6 +8242,9 @@ ${renderPs5NavBar('payloads')}
 
     uploadBtn.addEventListener('click', uploadPayload);
     refreshBtn.addEventListener('click', loadPayloads);
+    if (syncFromPs5Btn) {
+      syncFromPs5Btn.addEventListener('click', syncPayloadsFromPs5);
+    }
     if (hostInput) {
       hostInput.addEventListener('input', updatePs5WebUiLinks);
       hostInput.addEventListener('change', updatePs5WebUiLinks);
@@ -7179,39 +8961,56 @@ function escapeHtml(value) {
 }
 
 
-function getMissingCovers(dirs) {
+function getCoverPlatform(pkg) {
+  const platform = String(pkg?.platform || '').toLowerCase();
+  if (platform === 'retro' && (pkg?.pkgUrlPrefix === 'ps1' || pkg?.retroSystem === 'psx')) return 'ps1';
+  return platform || 'ps4';
+}
+
+function getMissingCovers(dirs, platformFilter = 'all') {
   const missing = [];
   const addedFolderThumbs = new Set();
+  const addedImageTargets = new Set();
+  const selected = String(platformFilter || 'all').toLowerCase();
+  const allowed = new Set(['all', 'ps1', 'ps2', 'ps4', 'ps5', 'switch', 'retro']);
+  if (!allowed.has(selected)) throw new Error(`Invalid cover platform: ${selected}`);
 
   dirs.forEach((dir) => {
-    const firstPkg = dir.pkgs[0];
+    const pkgs = dir.pkgs.filter((pkg) => selected === 'all' || getCoverPlatform(pkg) === selected);
+    if (!pkgs.length) return;
+    const firstPkg = pkgs[0];
 
-    if (!imageExistsWithLegacyAlias(thumbnailImagesPath, dir.folderThumbname) && firstPkg && !addedFolderThumbs.has(dir.root)) {
+    if (!imageExistsWithLegacyAlias(thumbnailImagesPath, dir.folderThumbname) && !addedFolderThumbs.has(dir.root)) {
       missing.push({
         type: 'thumbnail',
+        platform: getCoverPlatform(firstPkg),
+        retroSystem: firstPkg.retroSystem || '',
         root: dir.root,
         dir: firstPkg.dir,
         name: `${dir.root} folder thumbnail`,
         package: firstPkg.name,
         targetName: dir.folderThumbname,
         lookupText: `${dir.root} ${firstPkg.dir} ${firstPkg.name}`,
-        searchTitle: buildSearchTitle(dir.root, firstPkg.name)
+        searchTitle: buildCoverSourceTitle(firstPkg)
       });
 
       addedFolderThumbs.add(dir.root);
     }
 
-    dir.pkgs.forEach((pkg) => {
-      if (!imageExistsWithLegacyAlias(coverImagesPath, pkg.imgname)) {
+    pkgs.forEach((pkg) => {
+      if (!imageExistsWithLegacyAlias(coverImagesPath, pkg.imgname) && !addedImageTargets.has(pkg.imgname.toLowerCase())) {
+        addedImageTargets.add(pkg.imgname.toLowerCase());
         missing.push({
           type: 'image',
+          platform: getCoverPlatform(pkg),
+          retroSystem: pkg.retroSystem || '',
           root: dir.root,
           dir: pkg.dir,
           name: pkg.name,
           package: pkg.name,
           targetName: pkg.imgname,
           lookupText: `${dir.root} ${pkg.root || ''} ${pkg.dir} ${pkg.name}`,
-          searchTitle: buildSearchTitle(pkg.root || dir.root, pkg.name)
+          searchTitle: buildCoverSourceTitle(pkg)
         });
       }
     });
@@ -7405,6 +9204,256 @@ async function loadCoverMap() {
   }
 
   return data;
+}
+
+
+// Console-specific Libretro Named_Boxarts catalogs. The first folder name under /Retro
+// identifies the system; this never sends a GEN game to the SNES catalog.
+const libretroCoverSystemNames = {
+  ps1: 'Sony - PlayStation', ps2: 'Sony - PlayStation 2', ps4: 'Sony - PlayStation 4',
+  nes: 'Nintendo - Nintendo Entertainment System', snes: 'Nintendo - Super Nintendo Entertainment System',
+  n64: 'Nintendo - Nintendo 64', gb: 'Nintendo - Game Boy', gbc: 'Nintendo - Game Boy Color',
+  gba: 'Nintendo - Game Boy Advance', nds: 'Nintendo - Nintendo DS', n3ds: 'Nintendo - Nintendo 3DS',
+  gc: 'Nintendo - GameCube', wii: 'Nintendo - Wii', wiiu: 'Nintendo - Wii U',
+  megadrive: 'Sega - Mega Drive - Genesis', gen: 'Sega - Mega Drive - Genesis', md: 'Sega - Mega Drive - Genesis', mastersystem: 'Sega - Master System - Mark III',
+  gamegear: 'Sega - Game Gear', sega32x: 'Sega - 32X', segacd: 'Sega - Mega-CD - Sega CD',
+  saturn: 'Sega - Saturn', dreamcast: 'Sega - Dreamcast', sg1000: 'Sega - SG-1000',
+  psp: 'Sony - PlayStation Portable', pcengine: 'NEC - PC Engine - TurboGrafx 16',
+  pcenginecd: 'NEC - PC Engine CD - TurboGrafx-CD', neogeo: 'SNK - Neo Geo',
+  ngp: 'SNK - Neo Geo Pocket', ngpc: 'SNK - Neo Geo Pocket Color',
+  atari2600: 'Atari - 2600', atari5200: 'Atari - 5200', atari7800: 'Atari - 7800',
+  atarilynx: 'Atari - Lynx', atarijaguar: 'Atari - Jaguar',
+  c64: 'Commodore - 64', amiga: 'Commodore - Amiga',
+  arcade: 'MAME', mame: 'MAME', fbneo: 'FBNeo - Arcade Games',
+  scummvm: 'ScummVM', zxspectrum: 'Sinclair - ZX Spectrum',
+  wonderswan: 'Bandai - WonderSwan', wonderswancolor: 'Bandai - WonderSwan Color'
+};
+
+function getLibretroCoverSystem(item) {
+  const platform = String(item.platform || '').toLowerCase();
+  if (platform === 'ps1' || platform === 'ps2' || platform === 'ps4') return libretroCoverSystemNames[platform];
+  if (platform !== 'retro') return null;
+  const rawSystem = item.retroSystem || item.root?.replace(/^Retro\s*\/\s*/i, '') || '';
+  const alias = getRetroSystemRemoteFolder(rawSystem);
+  return libretroCoverSystemNames[alias] || libretroCoverSystemNames[normalizeRetroSystemKey(rawSystem)] || null;
+}
+
+function cleanMultiplatformCoverTitle(value) {
+  let title = path.basename(String(value || '').replace(/\\/g, '/')).trim();
+  // Images and ROMs can have more than one extension, e.g. .img.ecm, .tar.gz.
+  for (let i = 0; i < 3; i += 1) {
+    const cleaned = title.replace(/\.(?:pkg|iso|chd|cso|cue|ccd|sub|pbp|bin|img|ecm|mdf|nrg|m3u|zip|7z|gz|nsp|xci|nsz|xcz|nes|fds|sfc|smc|fig|gb|gbc|gba|n64|z64|v64|md|smd|gen|sms|gg|32x|pce|sgx|ws|wsc|ngp|ngc|a26|a52|a78|lnx|j64|rom|nds|3ds|cia|wad|wbfs|rvz|cdi|gdi|adf|ipf)$/i, '');
+    if (cleaned === title) break;
+    title = cleaned;
+  }
+  return title
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\((?:USA|Europe|World|Japan|Asia|Rev|Disc|Disk|Track|En|Fr|De|Es|Beta|Proto|v\d)[^)]*\)/gi, ' ')
+    .replace(/\b(?:SLUS|SCUS|SLES|SCES|SLPM|SLPS|CUSA|PPSA)[-_ ]*\d{4,6}\b/gi, ' ')
+    .replace(/\b(?:update|backport|duplex|repack|fixed|dlc|nsp|xci)\b/gi, ' ')
+    .replace(/\b(?:v|ver|version)[ ._-]*\d+(?:[._]\d+)*\b/gi, ' ')
+    .replace(/[_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function canonicalCoverTitle(value) {
+  let title = cleanMultiplatformCoverTitle(value)
+    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/\b([^,]+), the\b/i, 'the $1').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+  // Libretro No-Intro files may spell "The Legend ..." as "Legend ..., The".
+  if (title.endsWith(' the')) title = `the ${title.slice(0, -4)}`;
+  return title;
+}
+
+function buildCoverSourceTitle(pkg) {
+  const platform = getCoverPlatform(pkg);
+  const name = cleanMultiplatformCoverTitle(pkg.name || '');
+  if (['ps1', 'ps2', 'retro', 'switch'].includes(platform)) {
+    return name || cleanCoverSearchTitle(pkg.root || '');
+  }
+  return buildSearchTitle(pkg.root || '', pkg.name || '');
+}
+
+function coverRegionScore(filename, sourceName = '') {
+  const userRegion = String(sourceName || '').match(/\((USA|Europe|Japan|World|Asia)\)/i)?.[1]?.toLowerCase() || '';
+  const candidateRegion = String(filename || '').match(/\((USA|Europe|Japan|World|Asia)\)/i)?.[1]?.toLowerCase() || '';
+  if (userRegion && candidateRegion === userRegion) return 8;
+  if (candidateRegion === 'usa' || candidateRegion === 'world') return 5;
+  if (candidateRegion === 'europe') return 4;
+  if (candidateRegion === 'japan') return 2;
+  return 1;
+}
+
+function getCoverIndexCandidateScore(wanted, candidate) {
+  if (!wanted || !candidate) return -1;
+  if (wanted === candidate) return 100;
+  const wantedNumbers = (wanted.match(/\b\d+\b/g) || []).join(',');
+  const candidateNumbers = (candidate.match(/\b\d+\b/g) || []).join(',');
+  if (wantedNumbers !== candidateNumbers) return -1; // Don't use sequel artwork.
+  const a = wanted.split(' ');
+  const b = candidate.split(' ');
+  if (a[0] !== b[0]) return -1;
+  // Conservative fuzzy match for slight punctuation/spelling differences only.
+  const left = a.filter((word) => b.includes(word)).length;
+  const right = b.filter((word) => a.includes(word)).length;
+  const score = (2 * Math.min(left, right)) / (a.length + b.length);
+  if (score < 0.94) return -1;
+  return score * 100 - 5;
+}
+
+async function loadLibretroCoverIndex(systemName) {
+  if (!coverLibretroEnabled || !systemName) return [];
+  const cached = coverLibretroIndexCache.get(systemName);
+  if (cached && Date.now() - cached.time < (cached.failed ? 15 * 60 * 1000 : 6 * 60 * 60 * 1000)) {
+    return cached.promise;
+  }
+  const promise = (async () => {
+    const url = `${coverLibretroBaseUrl}/${encodeURIComponent(systemName)}/Named_Boxarts/`;
+    const response = await fetchWithTimeout(url, { headers: { Accept: 'text/html' } }, coverLibretroTimeoutMs);
+    if (!response.ok) throw new Error(`Libretro ${systemName} catalog: HTTP ${response.status}`);
+    const contentLength = Number(response.headers.get('content-length') || 0);
+    if (contentLength > 24 * 1024 * 1024) throw new Error('Libretro catalog exceeds 24MB');
+    let html = '';
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks = [];
+      let size = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > 24 * 1024 * 1024) throw new Error('Libretro catalog exceeds 24MB');
+          chunks.push(Buffer.from(value));
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      html = Buffer.concat(chunks).toString('utf8');
+    } else {
+      html = await response.text();
+      if (Buffer.byteLength(html) > 24 * 1024 * 1024) throw new Error('Libretro catalog exceeds 24MB');
+    }
+    const entries = [];
+    const links = /<a\b[^>]*href\s*=\s*["']([^"']+\.png(?:\?[^"']*)?)["'][^>]*>/gi;
+    let match;
+    while ((match = links.exec(html)) !== null) {
+      try {
+        const imageUrl = new URL(decodeHtmlEntities(match[1]), url);
+        if (imageUrl.origin !== new URL(url).origin || !imageUrl.pathname.startsWith(new URL(url).pathname)) continue;
+        const filename = decodeURIComponent(imageUrl.pathname.split('/').pop() || '').replace(/\.png$/i, '');
+        if (!filename) continue;
+        entries.push({ filename, key: canonicalCoverTitle(filename), url: imageUrl.href });
+      } catch (_) { /* Ignore invalid catalog rows. */ }
+    }
+    return entries;
+  })();
+  coverLibretroIndexCache.set(systemName, { time: Date.now(), promise });
+  try {
+    return await promise;
+  } catch (error) {
+    coverLibretroIndexCache.set(systemName, { time: Date.now(), failed: true, promise: Promise.resolve([]) });
+    return [];
+  }
+}
+
+async function findCoverUrlFromLibretro(item) {
+  const systemName = getLibretroCoverSystem(item);
+  if (!systemName) return { url: null, reason: `No Libretro boxart catalog for ${item.retroSystem || item.platform || 'unknown platform'}` };
+  const entries = await loadLibretroCoverIndex(systemName);
+  const wanted = canonicalCoverTitle(item.searchTitle || item.package || item.name);
+  if (!entries.length) return { url: null, reason: `Libretro ${systemName} catalog empty/unavailable` };
+  let best = null;
+  let bestScore = -1;
+  for (const entry of entries) {
+    const score = getCoverIndexCandidateScore(wanted, entry.key);
+    if (score < 0) continue;
+    const fullScore = score + coverRegionScore(entry.filename, item.package || item.name) / 10;
+    if (fullScore > bestScore) { best = entry; bestScore = fullScore; }
+  }
+  if (!best) return { url: null, reason: `No confident Libretro ${systemName} match for "${item.searchTitle}"` };
+  return { url: best.url, source: `libretro-${systemName}: ${best.filename}` };
+}
+
+async function findCoverUrlFromSteamGridDB(item) {
+  if (!coverSteamGridDbApiKey) return { url: null, reason: 'SteamGridDB key not configured (STEAMGRIDDB_API_KEY)' };
+  const title = cleanMultiplatformCoverTitle(item.searchTitle || item.name);
+  if (!title || title.length < 3) return { url: null, reason: 'No usable title for SteamGridDB' };
+  const key = canonicalCoverTitle(title);
+  const cacheKey = `${item.platform || 'unknown'}:${key}`;
+  const cached = coverSteamGridDbCache.get(cacheKey);
+  if (cached) return cached;
+  const headers = { Authorization: `Bearer ${coverSteamGridDbApiKey}`, Accept: 'application/json' };
+  const result = (async () => {
+    try {
+      const searchUrl = `https://www.steamgriddb.com/api/v2/search/autocomplete/${encodeURIComponent(title)}`;
+      const response = await fetchWithTimeout(searchUrl, { headers });
+      if (!response.ok) return { url: null, reason: `SteamGridDB search HTTP ${response.status}` };
+      const data = await response.json();
+      const candidates = Array.isArray(data.data) ? data.data : [];
+      const winner = candidates.find((game) => canonicalCoverTitle(game.name || '') === key && Number.isInteger(game.id));
+      if (!winner) return { url: null, reason: 'No exact title match in SteamGridDB' };
+      const gridUrl = `https://www.steamgriddb.com/api/v2/grids/game/${winner.id}?dimensions=600x900`;
+      const gridResponse = await fetchWithTimeout(gridUrl, { headers });
+      if (!gridResponse.ok) return { url: null, reason: `SteamGridDB grids HTTP ${gridResponse.status}` };
+      const grids = (await gridResponse.json()).data || [];
+      const posters = grids.filter((grid) => !grid.nsfw && !grid.humor && grid.width < grid.height && /^https:\/\//i.test(grid.url || ''))
+        .sort((a, b) => Number(b.score || 0) - Number(a.score || 0));
+      const best = posters[0];
+      return best ? { url: best.url, source: `steamgriddb: ${winner.name}` } : { url: null, reason: 'SteamGridDB returned no suitable portrait covers' };
+    } catch (error) {
+      return { url: null, reason: `SteamGridDB error: ${error.message}` };
+    }
+  })();
+  coverSteamGridDbCache.set(cacheKey, result);
+  if (coverSteamGridDbCache.size > 500) coverSteamGridDbCache.clear();
+  return result;
+}
+
+async function findCoverUrlForPlatform(titleId, coverMap, item) {
+  const platform = String(item.platform || 'ps4').toLowerCase();
+  const reasons = [];
+  const trySource = async (callback) => {
+    const result = await callback();
+    if (result?.url) return result;
+    if (result?.reason) reasons.push(result.reason);
+    return null;
+  };
+
+  if (platform === 'switch') {
+    const match = await trySource(() => findCoverUrlFromSteamGridDB(item));
+    return match || { url: null, reason: reasons.join('; ') };
+  }
+  if (platform === 'ps1' || platform === 'ps2' || platform === 'retro') {
+    const libretro = await trySource(() => findCoverUrlFromLibretro(item));
+    if (libretro) return libretro;
+    const steamgrid = await trySource(() => findCoverUrlFromSteamGridDB(item));
+    if (steamgrid) return steamgrid;
+    if (platform === 'ps1' || platform === 'ps2') {
+      const serial = await trySource(() => findCoverUrlFromSerialStationSearch(item.searchTitle || ''));
+      if (serial) return serial;
+    }
+    return { url: null, reason: reasons.join('; ') };
+  }
+  if (platform === 'ps4') {
+    // Keep the existing ID-based CUSA map when available, before catalog search.
+    if (titleId && coverMap && coverMap[titleId]) return { url: coverMap[titleId], source: 'github-cover-map' };
+    const libretro = await trySource(() => findCoverUrlFromLibretro(item));
+    if (libretro) return libretro;
+    const legacy = await trySource(() => findCoverUrl(titleId, coverMap, item));
+    if (legacy) return legacy;
+    const grid = await trySource(() => findCoverUrlFromSteamGridDB(item));
+    return grid || { url: null, reason: reasons.join('; ') };
+  }
+  if (platform === 'ps5') {
+    const grid = await trySource(() => findCoverUrlFromSteamGridDB(item));
+    if (grid) return grid;
+    const legacy = await trySource(() => findCoverUrl(titleId, coverMap, item));
+    return legacy || { url: null, reason: reasons.join('; ') };
+  }
+  return { url: null, reason: `Unknown platform ${platform}` };
 }
 
 async function findCoverUrl(titleId, coverMap, item = {}) {
@@ -8114,20 +10163,22 @@ async function downloadImageToFolder(imageUrl, imgname, targetDir) {
     throw new Error('Image is larger than 10 MB');
   }
 
-  const isImageContentType = contentType.toLowerCase().startsWith('image/');
-  const isImageByUrl = urlLooksLikeImage(imageUrl);
   const isImageByBytes = looksLikeImageBuffer(buffer);
 
-  if (!isImageContentType && !isImageByUrl && !isImageByBytes) {
-    throw new Error(`URL did not return an image (${contentType || 'unknown content type'})`);
+  if (!isImageByBytes) {
+    throw new Error(`Cover download was not a recognized JPEG/PNG/WebP image (${contentType || 'unknown content type'})`);
   }
 
   fs.mkdirSync(targetDir, { recursive: true });
 
-  const safeImgname = safeLocalImageFilename(imgname);
+  const originalName = safeLocalImageFilename(imgname);
+  const actualExtension = buffer[0] === 0x89 ? '.png'
+    : buffer[0] === 0xff ? '.jpg' : '.webp';
+  const parsedName = path.parse(originalName);
+  const safeImgname = `${parsedName.name}${actualExtension}`;
   const targetPath = path.join(targetDir, safeImgname);
-
-  fs.writeFileSync(targetPath, buffer);
+  // Never replace a valid image just because the selected source changed.
+  if (!fs.existsSync(targetPath)) fs.writeFileSync(targetPath, buffer, { flag: 'wx' });
 
   return safeImgname;
 }

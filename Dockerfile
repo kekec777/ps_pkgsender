@@ -1,4 +1,5 @@
-FROM ghcr.io/phantomptr/ps5upload-engine-webui:latest AS ps5upload
+ARG PS5UPLOAD_IMAGE=ghcr.io/phantomptr/ps5upload-engine-webui:latest
+FROM ${PS5UPLOAD_IMAGE} AS ps5upload
 
 FROM node:20-alpine
 

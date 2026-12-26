@@ -1,0 +1,8 @@
+src/.engine-update
+src/.engine-update/**
+src/*.bak.*
+src/*.tmp
+.git
+BACKUP
+screenshots
+node_modules

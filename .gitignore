@@ -48,3 +48,21 @@ BACKUP/
 screenshots/
 dist/
 RELEASE_NOTES.md
+
+# Local backups
+*.bak.*
+*.bak
+*.bak.sync-to-ps5.*
+
+# Runtime data
+src/.engine-update/
+src/public/ps5-homebrew/apps/
+src/public/ps5-payloads/.backups/
+src/public/ps5-payloads/.update-sources.json
+
+# Credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
