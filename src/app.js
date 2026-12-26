@@ -765,43 +765,65 @@ app.get('/ps5/homebrew', (req, res) => {
 });
 
 app.get('/api/ps5/homebrew/apps', async (req, res) => {
+  // The local library must remain usable when the console is powered off.
+  // PS5 inventory is an optional enrichment, never a prerequisite for returning local apps.
   try {
     const addr = getPs5RemoteHost({ host: req.query.host });
-    const remoteRoot = ps5HomebrewRemoteRoot;
-    const listing = await ps5UploadListDir(addr, remoteRoot, { limit: 10000 });
+    const remoteRoot = ps5HomebrewRemoteRoot.replace(/\/+$/, '') || '/data/homebrew';
     const sources = readHomebrewSources();
     const local = getPs5HomebrewApps();
     const localByName = new Map(local.map((item) => [item.name.toLowerCase(), item]));
     const merged = new Map();
-    for (const entry of listing.entries) {
-      if (!entry.name || entry.name === '.' || entry.name === '..') continue;
-      if (!entry.path.startsWith(remoteRoot.replace(/\/+$/, '') + '/')) continue;
-      // Only direct children are apps, not contents of their directories.
-      if (path.posix.dirname(entry.path) !== remoteRoot.replace(/\/+$/, '')) continue;
-      const name = entry.name;
-      // Show every direct child, including names with characters we cannot safely update.
-      const idMatch = name.match(/PPSA\d{5}/i);
-      merged.set(name.toLowerCase(), {
-        name, titleId: idMatch ? idMatch[0].toUpperCase() : '',
-        titleName: readLocalHomebrewTitle(name),
-        installed: true, isDir: entry.isDir, remotePath: entry.path,
-        remoteSizeLabel: entry.sizeLabel, remoteModifiedAt: entry.modifiedAt,
-        local: localByName.has(name.toLowerCase()),
-        localInfo: localByName.get(name.toLowerCase()) || null,
-        source: sources[name] || null
-      });
+
+    let ps5Online = false;
+    let ps5Error = '';
+    let listing = null;
+    try {
+      listing = await ps5UploadListDir(addr, remoteRoot, { limit: 10000 });
+      ps5Online = true;
+    } catch (error) {
+      ps5Error = String(error?.message || error);
+      console.warn('[homebrew] PS5 unavailable; using local library:', ps5Error);
     }
+
+    if (listing) {
+      for (const entry of (listing.entries || [])) {
+        if (!entry.name || entry.name === '.' || entry.name === '..') continue;
+        if (!entry.path || !entry.path.startsWith(remoteRoot + '/')) continue;
+        if (path.posix.dirname(entry.path) !== remoteRoot) continue;
+        const name = entry.name;
+        const localInfo = localByName.get(name.toLowerCase()) || null;
+        const idMatch = name.match(/PPSA\d{5}/i);
+        merged.set(name.toLowerCase(), {
+          name, titleId: idMatch ? idMatch[0].toUpperCase() : '',
+          titleName: localInfo?.titleName || '',
+          installed: true, ps5Online: true, isDir: entry.isDir,
+          remotePath: entry.path, remoteSizeLabel: entry.sizeLabel,
+          remoteModifiedAt: entry.modifiedAt,
+          local: Boolean(localInfo), localInfo,
+          source: sources[name] || null
+        });
+      }
+    }
+
     for (const item of local) {
       if (merged.has(item.name.toLowerCase())) continue;
       merged.set(item.name.toLowerCase(), {
-        name: item.name, titleId: item.titleId, titleName: item.titleName || '', installed: false, isDir: true,
-        remotePath: remoteRoot.replace(/\/+$/, '') + '/' + item.name,
+        name: item.name, titleId: item.titleId, titleName: item.titleName || '',
+        installed: false, ps5Online, isDir: true,
+        remotePath: remoteRoot + '/' + item.name,
         local: true, localInfo: item, source: sources[item.name] || null
       });
     }
-    res.json({ ok: true, remoteRoot, addr, apps: [...merged.values()].sort((a,b) => a.name.localeCompare(b.name)) });
+
+    res.json({
+      ok: true, remoteRoot, addr, ps5Online, ps5Error,
+      localCount: local.length,
+      apps: [...merged.values()].sort((a, b) => a.name.localeCompare(b.name))
+    });
   } catch (error) {
-    res.status(502).json({ ok: false, message: 'Cannot read PS5 ' + ps5HomebrewRemoteRoot + ': ' + error.message });
+    // A genuine local-library/metadata failure should remain visible to the caller.
+    res.status(500).json({ ok: false, message: 'Cannot read local homebrew library: ' + error.message });
   }
 });
 
@@ -5798,7 +5820,7 @@ function renderPs5HomebrewPage() {
       <p class="eyebrow">PS5</p>
       <h1>Homebrew app manager</h1>
       <p class="muted">
-        Live inventory from the PS5 <strong>/data/homebrew/</strong> directory. Download ZIP updates from GitHub, then use <strong>Sync to PS5</strong> to deploy. ZIP uploads are extracted and synced to an app folder; .exfat files are sent directly to /data/homebrew/.
+        Local homebrew library is always available, even when your PS5 is offline. When online, it also shows the live PS5 <strong>/data/homebrew/</strong> directory. Download ZIP updates from GitHub, then use <strong>Sync to PS5</strong> to deploy. ZIP uploads are extracted and synced to an app folder; .exfat files are sent directly to /data/homebrew/.
       </p>
     </section>
 
@@ -5982,7 +6004,7 @@ function renderPs5HomebrewPage() {
         if (!listEl) return;
         listEl.innerHTML = '';
         if (!apps.length) {
-          listEl.innerHTML = '<div class="empty">No entries found in /data/homebrew/ or local library.</div>';
+          listEl.innerHTML = '<div class="empty">No extracted homebrew folders in the local library. Use Sync from PS5 when the console is online, or upload a ZIP to add one.</div>';
           return;
         }
         apps.forEach(function (app) {
@@ -5990,7 +6012,9 @@ function renderPs5HomebrewPage() {
           item.className = 'homebrew-item';
           var local = app.localInfo;
           var source = app.source || {};
-          var meta = (app.installed ? 'Installed on PS5' : 'Not installed') + ' · ' +
+          var ps5Presence = app.ps5Online === false ? 'PS5 offline · Installation status unknown' :
+            (app.installed ? 'Installed on PS5' : 'Not installed on PS5');
+          var meta = ps5Presence + ' · ' +
             (app.isDir ? 'Folder' : 'File') + ' · ' +
             (local ? ('Local: ' + local.sizeLabel + ' / ' + local.fileCount + ' files') : 'No local copy') +
             (source.installedTag ? ' · Synced: ' + source.installedTag : '');
@@ -6032,7 +6056,14 @@ function renderPs5HomebrewPage() {
         return requestJson('/api/ps5/homebrew/apps?host=' + encodeURIComponent(hostInput.value.trim()))
           .then(function (data) {
             renderApps(data.apps || []);
-            setStatus('Found ' + (data.apps || []).length + ' homebrew entries. Installed apps are read live from your PS5.', 'success');
+            if (data.ps5Online === false) {
+              setStatus('PS5 offline or unreachable. Showing ' + (data.apps || []).length +
+                ' local homebrew folders. PS5 installation status cannot be verified until it reconnects.' +
+                (data.ps5Error ? NL + 'PS5: ' + data.ps5Error : ''), 'error');
+            } else {
+              setStatus('PS5 online. Found ' + (data.apps || []).length +
+                ' homebrew entries (' + (data.localCount || 0) + ' local folders).', 'success');
+            }
           })
           .catch(function (error) { setStatus(error.message, 'error'); });
       }
