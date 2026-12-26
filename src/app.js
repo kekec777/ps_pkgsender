@@ -125,6 +125,8 @@ const ps5HomebrewDir = path.resolve(
 );
 const ps5HomebrewArchiveDir = path.join(ps5HomebrewDir, 'archives');
 const ps5HomebrewAppsDir = path.join(ps5HomebrewDir, 'apps');
+// Durable server-side copies of standalone .exfat files, independent of PS5 availability.
+const ps5HomebrewExfatDir = path.join(ps5HomebrewDir, 'exfat');
 const ps5HomebrewTmpDir = path.join(ps5HomebrewDir, 'tmp');
 const ps5FtpPort = Number.parseInt(process.env.PS5_FTP_PORT || '1337', 10);
 const ps5HomebrewRemoteRoot = process.env.PS5_HOMEBREW_REMOTE_ROOT || '/data/homebrew';
@@ -771,7 +773,7 @@ app.get('/api/ps5/homebrew/apps', async (req, res) => {
     const addr = getPs5RemoteHost({ host: req.query.host });
     const remoteRoot = ps5HomebrewRemoteRoot.replace(/\/+$/, '') || '/data/homebrew';
     const sources = readHomebrewSources();
-    const local = getPs5HomebrewApps();
+    const local = [...getPs5HomebrewApps().map((entry) => ({ ...entry, isDir: true })), ...getPs5HomebrewExfatFiles()];
     const localByName = new Map(local.map((item) => [item.name.toLowerCase(), item]));
     const merged = new Map();
 
@@ -810,7 +812,7 @@ app.get('/api/ps5/homebrew/apps', async (req, res) => {
       if (merged.has(item.name.toLowerCase())) continue;
       merged.set(item.name.toLowerCase(), {
         name: item.name, titleId: item.titleId, titleName: item.titleName || '',
-        installed: false, ps5Online, isDir: true,
+        installed: false, ps5Online, isDir: item.isDir !== false,
         remotePath: remoteRoot + '/' + item.name,
         local: true, localInfo: item, source: sources[item.name] || null
       });
@@ -1002,6 +1004,43 @@ app.post('/api/ps5/homebrew/apps/:folder/updates/download', express.json(), asyn
   } catch (error) { res.status(400).json({ ok: false, message: error.message }); }
 });
 
+app.post('/api/ps5/homebrew/exfat/:filename/sync', express.json(), (req, res) => {
+  try {
+    const name = String(req.params.filename || '');
+    const localFile = resolvePs5HomebrewExfatPath(name);
+    if (!fs.existsSync(localFile)) return res.status(404).json({ ok: false, message: 'Local EXFAT file not found' });
+    const addr = getPs5RemoteHost({ host: req.body?.host });
+    const overwrite = req.body?.overwrite === true;
+    const root = normalizeRemoteFsPath(ps5HomebrewRemoteRoot);
+    const job = startHomebrewInstallJob('exfat', name, async (state) => {
+      state.message = 'Checking PS5 destination...';
+      const listing = await ps5UploadListDir(addr, root, { limit: 10000 });
+      if (!overwrite && listing.entries.some((entry) => entry.name.toLowerCase() === name.toLowerCase())) {
+        throw new Error('EXFAT already exists on PS5. Enable overwrite to replace it.');
+      }
+      state.message = 'Sending saved EXFAT to PS5...';
+      await ps5UploadTransferFile(localFile, root + '/' + name, addr, (progress) => {
+        state.message = 'Transferring ' + name + ': ' + (progress?.status || 'running');
+        state.updatedAt = new Date().toISOString();
+      });
+      const verify = await ps5UploadListDir(addr, root, { limit: 10000 });
+      if (!verify.entries.some((entry) => entry.name === name && !entry.isDir)) {
+        throw new Error('EXFAT transfer finished but file could not be verified on PS5.');
+      }
+      return { message: 'Synced ' + name + ' to ' + root + '/. Local copy retained.' };
+    });
+    res.json({ ok: true, jobId: job.id, message: 'EXFAT sync queued' });
+  } catch (error) { res.status(400).json({ ok: false, message: error.message }); }
+});
+app.delete('/api/ps5/homebrew/exfat/:filename', (req, res) => {
+  try {
+    const localFile = resolvePs5HomebrewExfatPath(req.params.filename);
+    if (!fs.existsSync(localFile)) return res.status(404).json({ ok: false, message: 'Local EXFAT file not found' });
+    fs.rmSync(localFile);
+    res.json({ ok: true, message: 'Removed local EXFAT ' + req.params.filename + '. PS5 copy untouched.' });
+  } catch (error) { res.status(400).json({ ok: false, message: error.message }); }
+});
+
 app.post('/api/ps5/homebrew/apps/:folder/sync', express.json(), async (req, res) => {
   try {
     const name = ensureSimpleHomebrewName(req.params.folder);
@@ -1079,6 +1118,29 @@ app.post('/api/ps5/homebrew/upload-exfat', async (req, res) => {
     const overwrite = String(req.headers['x-homebrew-overwrite'] || '') === 'true';
     const remoteRoot = normalizeRemoteFsPath(ps5HomebrewRemoteRoot);
     const remoteFile = `${remoteRoot}/${filename}`;
+    // Move the entire uploaded file to durable local storage BEFORE attempting PS5 transfer.
+    // Never delete the server copy when the PS5 is powered off or the transfer fails.
+    const localFile = resolvePs5HomebrewExfatPath(filename);
+    // /tmp and the bind-mounted local library may be different filesystems (EXDEV).
+    // Stage on the destination filesystem before renaming a previous copy aside.
+    const stagedFile = path.join(ps5HomebrewExfatDir, '.' + crypto.randomUUID() + '.uploading');
+    let backup = '';
+    try {
+      await fs.promises.copyFile(tempFile, stagedFile, fs.constants.COPYFILE_EXCL);
+      if (fs.existsSync(localFile)) {
+        backup = localFile + '.bak.' + new Date().toISOString().replace(/[:.]/g, '-');
+        fs.renameSync(localFile, backup);
+      }
+      try {
+        fs.renameSync(stagedFile, localFile);
+      } catch (error) {
+        if (backup && fs.existsSync(backup) && !fs.existsSync(localFile)) fs.renameSync(backup, localFile);
+        throw error;
+      }
+    } finally {
+      fs.rmSync(stagedFile, { force: true });
+      fs.rmSync(tempFile, { force: true });
+    }
     const job = startHomebrewInstallJob('exfat', filename, async (state) => {
       try {
         state.message = 'Checking PS5 destination...';
@@ -1087,7 +1149,7 @@ app.post('/api/ps5/homebrew/upload-exfat', async (req, res) => {
           throw new Error('File already exists on the PS5. Enable overwrite to replace it.');
         }
         state.message = 'Sending ' + filename + ' to ' + remoteRoot + '...';
-        const result = await ps5UploadTransferFile(tempFile, remoteFile, addr, (progress) => {
+        const result = await ps5UploadTransferFile(localFile, remoteFile, addr, (progress) => {
           state.message = 'Transferring ' + filename + ': ' + (progress?.status || 'running');
           state.updatedAt = new Date().toISOString();
         });
@@ -1097,9 +1159,11 @@ app.post('/api/ps5/homebrew/upload-exfat', async (req, res) => {
           throw new Error('Transfer completed but destination file could not be verified on PS5.');
         }
         return { ...result, message: 'Uploaded ' + filename + ' to ' + remoteFile + ' (' + formatDashboardSize(total) + ').' };
-      } finally { fs.rmSync(tempFile, { force: true }); }
+      } catch (error) {
+        throw new Error(error.message + ' The EXFAT remains saved in the local library; sync it when PS5 is online.');
+      }
     });
-    res.json({ ok: true, jobId: job.id, message: 'EXFAT uploaded to server; PS5 transfer started.' });
+    res.json({ ok: true, jobId: job.id, message: 'EXFAT saved in local library. PS5 transfer attempted; if console is offline, sync later.' });
   } catch (error) {
     fs.rmSync(tempFile, { force: true });
     if (!res.headersSent) res.status(error.message.includes('size limit') ? 413 : 400).json({ ok: false, message: error.message });
@@ -4392,6 +4456,7 @@ async function ps5InstallUrl(host, url, portToUse = ps5DpiPort) {
 function ensurePs5HomebrewDirs() {
   fs.mkdirSync(ps5HomebrewArchiveDir, { recursive: true });
   fs.mkdirSync(ps5HomebrewAppsDir, { recursive: true });
+  fs.mkdirSync(ps5HomebrewExfatDir, { recursive: true });
   fs.mkdirSync(ps5HomebrewTmpDir, { recursive: true });
 }
 
@@ -4625,6 +4690,26 @@ async function downloadHomebrewZipIntoFolder(asset, folderName) {
     fs.rmSync(tempZip, { force: true });
     fs.rmSync(stagedDir, { recursive: true, force: true });
   }
+}
+
+function getPs5HomebrewExfatFiles() {
+  ensurePs5HomebrewDirs();
+  return fs.readdirSync(ps5HomebrewExfatDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,179}\.exfat$/i.test(entry.name) && !entry.name.includes('..'))
+    .map((entry) => {
+      const st = fs.statSync(path.join(ps5HomebrewExfatDir, entry.name));
+      return { name: entry.name, titleId: '', titleName: '', isDir: false,
+        size: st.size, sizeLabel: formatDashboardSize(st.size), fileCount: 1,
+        modifiedAt: st.mtime.toISOString() };
+    });
+}
+function resolvePs5HomebrewExfatPath(filename) {
+  const name = String(filename || '');
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,179}\.exfat$/i.test(name) || name.includes('..')) {
+    throw new Error('Invalid EXFAT filename');
+  }
+  ensurePs5HomebrewDirs();
+  return path.join(ps5HomebrewExfatDir, name);
 }
 
 function getPs5HomebrewApps() {
@@ -5820,7 +5905,7 @@ function renderPs5HomebrewPage() {
       <p class="eyebrow">PS5</p>
       <h1>Homebrew app manager</h1>
       <p class="muted">
-        Local homebrew library is always available, even when your PS5 is offline. When online, it also shows the live PS5 <strong>/data/homebrew/</strong> directory. Download ZIP updates from GitHub, then use <strong>Sync to PS5</strong> to deploy. ZIP uploads are extracted and synced to an app folder; .exfat files are sent directly to /data/homebrew/.
+        Local homebrew library is always available, even when your PS5 is offline. When online, it also shows the live PS5 <strong>/data/homebrew/</strong> directory. Download ZIP updates from GitHub, then use <strong>Sync to PS5</strong> to deploy. ZIP uploads are extracted and synced to an app folder; .exfat uploads are saved locally and transferred to /data/homebrew/ when PS5 is available.
       </p>
     </section>
 
@@ -5885,7 +5970,7 @@ function renderPs5HomebrewPage() {
           <span>Overwrite matching files or app folders already on PS5. Unchecked by default.</span>
         </label>
         <p class="muted" style="margin-top:12px">
-          ZIP limit: ${escapeHtml(uploadLimit)}. EXFAT limit: ${escapeHtml(process.env.PS5_HOMEBREW_EXFAT_LIMIT_GB || '32')} GB. ZIP → /data/homebrew/&lt;folder&gt;/ · EXFAT → /data/homebrew/&lt;filename&gt;.exfat.
+          ZIP limit: ${escapeHtml(uploadLimit)}. EXFAT limit: ${escapeHtml(process.env.PS5_HOMEBREW_EXFAT_LIMIT_GB || '32')} GB. ZIP → /data/homebrew/&lt;folder&gt;/ · EXFAT saved locally first, then → /data/homebrew/&lt;filename&gt;.exfat.
         </p>
 
         <div class="status" id="statusBox">Ready.</div>
@@ -6004,7 +6089,7 @@ function renderPs5HomebrewPage() {
         if (!listEl) return;
         listEl.innerHTML = '';
         if (!apps.length) {
-          listEl.innerHTML = '<div class="empty">No extracted homebrew folders in the local library. Use Sync from PS5 when the console is online, or upload a ZIP to add one.</div>';
+          listEl.innerHTML = '<div class="empty">No homebrew folders or EXFAT files in the local library. Use Sync from PS5 when the console is online, or upload a ZIP to add one.</div>';
           return;
         }
         apps.forEach(function (app) {
@@ -6029,7 +6114,7 @@ function renderPs5HomebrewPage() {
               '<button class="btn secondary" type="button" data-action="source" ' + (!app.isDir ? 'disabled' : '') + '>Set source</button>' +
               '<button class="btn secondary" type="button" data-action="check" ' + (!app.isDir ? 'disabled' : '') + '>Check updates</button>' +
               '<button class="btn green" type="button" data-action="download" ' + (!app.isDir ? 'disabled' : '') + '>Download update</button>' +
-              '<button class="btn green" type="button" data-action="sync" ' + (!app.local || !app.isDir ? 'disabled' : '') + '>Sync to PS5</button>' +
+              '<button class="btn green" type="button" data-action="sync" ' + (!app.local ? 'disabled' : '') + '>Sync to PS5</button>' +
 
               (app.installed ? '<button class="btn red" type="button" data-action="delete-remote">Delete from PS5</button>' : '') +
               (app.local ? '<button class="btn secondary" type="button" data-action="delete">Delete local</button>' : '') +
@@ -6058,7 +6143,7 @@ function renderPs5HomebrewPage() {
             renderApps(data.apps || []);
             if (data.ps5Online === false) {
               setStatus('PS5 offline or unreachable. Showing ' + (data.apps || []).length +
-                ' local homebrew folders. PS5 installation status cannot be verified until it reconnects.' +
+                ' locally saved homebrew entries. PS5 installation status cannot be verified until it reconnects.' +
                 (data.ps5Error ? NL + 'PS5: ' + data.ps5Error : ''), 'error');
             } else {
               setStatus('PS5 online. Found ' + (data.apps || []).length +
@@ -6159,6 +6244,26 @@ function renderPs5HomebrewPage() {
       }
 
       function syncHomebrew(app) {
+        if (app.local && !app.isDir && /\.exfat$/i.test(app.name)) {
+          if (!confirm('Sync saved ' + app.name + ' to /data/homebrew/ on PS5?')) return;
+          setStatus('Syncing local EXFAT ' + app.name + ' to PS5...');
+          requestJson('/api/ps5/homebrew/exfat/' + encodeURIComponent(app.name) + '/sync', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ host: hostInput.value.trim(), overwrite: Boolean(overwriteHomebrewOnPs5 && overwriteHomebrewOnPs5.checked) })
+          }).then(function (data) {
+            if (!data.jobId) throw new Error('No transfer job returned');
+            var poll = function () {
+              requestJson('/api/ps5/homebrew/upload/status?jobId=' + encodeURIComponent(data.jobId))
+                .then(function (job) {
+                  setStatus(job.message || job.state, job.state === 'error' ? 'error' : job.state === 'completed' ? 'success' : '');
+                  if (job.state === 'running') setTimeout(poll, 2500);
+                  else loadApps();
+                }).catch(function (error) { setStatus(error.message, 'error'); });
+            };
+            poll();
+          }).catch(function (error) { setStatus(error.message, 'error'); });
+          return;
+        }
         if (!app.local || !app.isDir) { setStatus('A local extracted homebrew directory is required.', 'error'); return; }
         if (!confirm('Sync local ' + app.name + ' to ' + app.remotePath + '? Existing PS5 files with the same names will be overwritten. Other files are left untouched.')) return;
         setStatus('Syncing ' + app.name + ' to PS5. This can take some time...');
@@ -6303,6 +6408,13 @@ function renderPs5HomebrewPage() {
       }
 
       function deleteApp(app) {
+        if (!app.isDir && /\.exfat$/i.test(app.name)) {
+          if (!confirm('Delete the LOCAL saved EXFAT ' + app.name + '? PS5 copy stays untouched.')) return;
+          requestJson('/api/ps5/homebrew/exfat/' + encodeURIComponent(app.name), { method: 'DELETE' })
+            .then(function (data) { setStatus(data.message, 'success'); loadApps(); })
+            .catch(function (error) { setStatus(error.message, 'error'); });
+          return;
+        }
         if (!confirm('Delete extracted app "' + app.name + '" from PKG Sender local Docker storage only? This does not remove it from the PS5.')) {
           return;
         }
