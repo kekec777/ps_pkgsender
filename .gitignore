@@ -66,3 +66,23 @@ src/public/ps5-payloads/.update-sources.json
 !.env.example
 *.pem
 *.key
+
+# Generated cover picker data
+src/.cover-picks.json
+src/public/cover-picks/
+
+# Local runtime and uploads
+src/.engine-update/
+src/public/ps5-homebrew/apps/
+src/public/ps5-homebrew/exfat/
+*.bak.*
+
+# Generated cover picker data
+src/.cover-picks.json
+src/public/cover-picks/
+
+# Local runtime and uploads
+src/.engine-update/
+src/public/ps5-homebrew/apps/
+src/public/ps5-homebrew/exfat/
+*.bak.*

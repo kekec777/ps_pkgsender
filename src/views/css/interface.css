@@ -1,0 +1,1118 @@
+/* One palette and wallpaper layer for all PKG Sender views. */
+body[data-theme] {
+  --bg: var(--ui-base, #0a1021);
+  --text: #f4f7ff;
+  --muted: #acbad2;
+  --border: #b3cbff24;
+  --surface: var(--ui-card, #121d34);
+  --panel: var(--surface);
+  --panel-soft: #fff1;
+  --highlight: var(--ui-tint, #91bdff);
+  --accent-2: var(--highlight);
+  --row-bg: #02071645;
+  color: var(--text);
+  color-scheme: dark;
+  background: var(--bg);
+  min-height: 100vh;
+}
+body[data-theme='light'] {
+  --text: #12223c;
+  --muted: #4b617c;
+  --border: #16355729;
+  --panel-soft: #15325d0c;
+  --row-bg: #eaf1fa;
+  color-scheme: light;
+}
+body[data-theme] .workspace,
+body[data-theme] #drawer {
+  --surface: var(--ui-card);
+  --highlight: var(--ui-tint);
+}
+body[data-theme]::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background:
+    radial-gradient(
+      ellipse at 98% 0%,
+      color-mix(in srgb, var(--ui-second) 39%, transparent),
+      transparent 60%
+    ),
+    radial-gradient(
+      ellipse at 28% 20%,
+      color-mix(in srgb, var(--ui-primary) 29%, transparent),
+      transparent 57%
+    ),
+    var(--bg);
+}
+body.wallpaper::before {
+  background:
+    linear-gradient(rgb(3 7 19 / var(--wall-dim)), rgb(3 7 19 / var(--wall-dim))),
+    var(--ui-wall) center 30% / cover;
+}
+body[data-theme] #navigation [aria-current]:not(.brand),
+body[data-theme] .chips button[aria-pressed='true'],
+body[data-theme] .desk .btn-primary,
+body[data-theme] .portalPrimary {
+  background: var(--ui-primary) !important;
+  border-color: transparent !important;
+  color: white;
+}
+body[data-theme] #navigation .brand i,
+body[data-theme] .portal .eyebrow {
+  color: var(--ui-tint);
+}
+#navigation #appearance {
+  margin-top: 5px;
+  border: 1px solid var(--border);
+  background: var(--panel-soft);
+  font-weight: 600;
+}
+#navigation #appearance:hover {
+  border-color: var(--ui-tint);
+}
+#activeSwatch {
+  width: 18px;
+  height: 18px;
+  border: 1px solid #ffffff52;
+  border-radius: 50%;
+  margin-left: auto;
+}
+#navigation .navLabel {
+  margin-top: 6px;
+}
+#navigation details {
+  margin-top: 8px;
+}
+#navigation a:not(.brand),
+#navigation button {
+  padding-block: 11px;
+}
+body[data-theme] #rail {
+  background: color-mix(in srgb, var(--ui-card) 89%, transparent);
+}
+body[data-theme] .desk :is(.hero, .hero-card),
+body[data-theme] .desk #topThemeStage .hero-card {
+  background:
+    radial-gradient(
+      ellipse at 92% -8%,
+      color-mix(in srgb, var(--ui-second) 73%, transparent),
+      transparent 63%
+    ),
+    linear-gradient(
+      118deg,
+      var(--ui-card) 20%,
+      color-mix(in srgb, var(--ui-primary) 64%, var(--ui-card))
+    );
+  border-color: var(--border);
+}
+body[data-theme='light'] .desk :is(.hero, .hero-card),
+body[data-theme='light'] .desk #topThemeStage .hero-card {
+  background: linear-gradient(115deg, #fff, #cce2ff);
+}
+body.wallpaper .desk :is(.hero, .hero-card),
+body.wallpaper .desk #topThemeStage .hero-card {
+  background: linear-gradient(95deg, #071126ec, #081328a8 53%, #06102339);
+  min-height: 166px;
+}
+body.wallpaper .desk :is(.panel, .pkg-folder, .homebrew-item, .payload-item),
+body.wallpaper #options {
+  background: color-mix(in srgb, var(--ui-card) 89%, transparent);
+}
+body.wallpaper .desk .shelf {
+  background: #080f1ee8;
+  backdrop-filter: blur(14px);
+  border-radius: 14px;
+  padding: 12px;
+  margin: 12px 0;
+}
+body.wallpaper .desk .landing,
+body.wallpaper main.landing {
+  text-shadow: 0 1px 5px #000;
+}
+body.wallpaper .landing .systems a {
+  background: linear-gradient(140deg, #121f37db, #081124bd);
+}
+body.wallpaper main.landing h1 {
+  display: inline-block;
+  padding: 10px 18px;
+  background: #071126b8;
+  border-radius: 12px;
+}
+body[data-theme] .workspace main.desk {
+  padding-bottom: 118px;
+}
+body[data-theme] #options .quickAppearance {
+  display: flex;
+  align-items: end;
+}
+body[data-theme] .quickAppearance button {
+  color: var(--text);
+  background: var(--panel-soft);
+  border-color: var(--border);
+}
+body[data-theme] :is(#appearancePanel, #activityDock, .manager) {
+  font:
+    15px/1.45 'Segoe UI',
+    system-ui,
+    sans-serif;
+}
+body[data-theme] :is(#appearancePanel, #activityDock, .manager) [hidden] {
+  display: none !important;
+}
+:where(#appearancePanel, #activityDock, .manager) button {
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+}
+:where(#appearancePanel, #activityDock, .manager) :focus-visible {
+  outline: 2px solid var(--ui-tint);
+  outline-offset: 2px;
+}
+#appearancePanel {
+  width: min(810px, 94vw);
+  max-height: 90dvh;
+  padding: 0;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 21px;
+  box-shadow: 0 22px 110px #0008;
+}
+#appearancePanel[open] {
+  display: flex;
+  flex-direction: column;
+}
+#appearancePanel::backdrop {
+  background: #020612ab;
+  backdrop-filter: blur(6px);
+}
+body:has(#appearancePanel[open]) {
+  overflow: hidden;
+}
+#appearancePanel :is(header, footer) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 24px;
+  justify-content: space-between;
+}
+#appearancePanel header {
+  border-bottom: 1px solid var(--border);
+}
+#appearancePanel h2 {
+  font-size: 23px;
+  margin: 0;
+  font-weight: 700;
+  letter-spacing: -0.7px;
+}
+#appearancePanel p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+#themeClose,
+#activityDock button:not(#activityToggle) {
+  border-radius: 10px;
+  padding: 8px;
+  color: inherit;
+}
+#themeClose {
+  background: var(--panel-soft);
+  width: 38px;
+  height: 38px;
+}
+.themeBody {
+  min-height: 0;
+  overflow: auto;
+  padding: 0 24px 18px;
+}
+.themeBody h3 {
+  margin: 16px 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.themeBody > div {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+.themeBody #imageGrid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.themeBody button {
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  padding: 0 0 8px;
+  position: relative;
+}
+.themeBody button:hover {
+  border-color: var(--ui-tint);
+}
+.themeBody button span {
+  display: block;
+  aspect-ratio: 1.9;
+  margin-bottom: 7px;
+}
+.themeBody button[aria-pressed='true'] {
+  outline: 2px solid var(--ui-tint);
+  outline-offset: 1px;
+}
+.themeBody button[aria-pressed='true']::after {
+  content: '✓';
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  background: #fff;
+  color: #112039;
+  width: 21px;
+  border-radius: 50%;
+}
+#appearancePanel footer {
+  border-top: 1px solid var(--border);
+  font-size: 14px;
+}
+#appearancePanel footer input {
+  width: 50%;
+  min-width: 0;
+  accent-color: var(--ui-primary);
+}
+#appearancePanel footer:has(:disabled) {
+  opacity: 0.55;
+}
+#statusBox,
+#bulkHomebrewStatus,
+#payloadUpdateStatus,
+#ps5EngineUpdateStatus,
+#hostStatus,
+#elfStatus,
+#pkgStatus {
+  display: none !important;
+}
+#activityDock {
+  position: fixed;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  right: 20px;
+  z-index: 4800;
+  width: min(410px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  color: var(--text);
+  pointer-events: none;
+}
+#activityDock > * {
+  pointer-events: auto;
+}
+#activityDock :is(#activityPanel, #activityBrief, #activityToggle) {
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 36px #0004;
+  background: var(--ui-card);
+  border-radius: 16px;
+  overflow: hidden;
+}
+#activityDock #activityToggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 16px;
+  font-weight: 600;
+  border-radius: 24px;
+  font-size: 14px;
+}
+#activityToggle i,
+#activityDock #clearActivity,
+#activityDock li button {
+  color: var(--ui-tint);
+}
+#eventCount:not(:empty) {
+  display: inline-block;
+  min-width: 21px;
+  padding: 2px 5px;
+  background: var(--panel-soft);
+  border-radius: 8px;
+  font-size: 12px;
+  text-align: center;
+}
+#activityPanel {
+  width: 100%;
+}
+#activityPanel header {
+  display: flex;
+  align-items: center;
+  padding: 9px 14px 9px 18px;
+  border-bottom: 1px solid var(--border);
+  gap: 8px;
+}
+#activityPanel strong {
+  margin-right: auto;
+}
+#activityDock button:hover {
+  background: var(--panel-soft);
+}
+#activityDock #activityRows {
+  margin: 0;
+  padding: 6px 16px;
+  list-style: none;
+  overflow: auto;
+  max-height: min(51dvh, 445px);
+  overscroll-behavior: contain;
+}
+#activityRows li {
+  border-left: 3px solid var(--level);
+  padding: 0 10px;
+  margin: 14px 0;
+  font-size: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#activityRows small {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+#activityDock [data-level] {
+  --level: var(--ui-tint);
+}
+#activityDock [data-level='error'] {
+  --level: #f87171;
+}
+#activityDock [data-level='success'] {
+  --level: #34ce99;
+}
+#activityDock #activityBrief {
+  display: flex;
+  align-items: start;
+  padding: 5px 8px;
+  max-width: 100%;
+  border-left: 4px solid var(--level);
+}
+#activityDock #activityMessage {
+  font-size: 14px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-align: left;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+  max-height: 76px;
+}
+#activityDock #announceAction {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+#goTopBtn.go-top-btn {
+  right: 180px !important;
+  bottom: 18px !important;
+  width: 44px !important;
+  height: 44px !important;
+}
+body:has(#installQueueBox:not([hidden])) #activityBrief {
+  display: none !important;
+}
+body:has(#installQueueBox:not([hidden])) #activityPanel {
+  display: none;
+}
+@media (max-width: 700px) {
+  .themeBody > div,
+  .themeBody #imageGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .themeBody {
+    padding: 0 14px 14px;
+  }
+  #appearancePanel :is(header, footer) {
+    padding: 12px 14px;
+  }
+  #activityDock {
+    right: 12px;
+    bottom: 12px;
+  }
+  #goTopBtn.go-top-btn {
+    right: 168px !important;
+    bottom: 12px !important;
+  }
+}
+@media (max-width: 430px) {
+  .themeBody #imageGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+/* Managers */
+.manager :is(h1, h2, h3, p) {
+  margin: 0;
+}
+.manager .muted,
+.manager .homebrew-folder,
+.manager .empty {
+  color: var(--muted);
+}
+.manager .managerHero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 164px;
+  position: relative;
+  overflow: hidden;
+  padding: 24px 28px;
+}
+.managerHero > * {
+  position: relative;
+  z-index: 1;
+}
+body:not(.wallpaper) .managerHero::before {
+  position: absolute;
+  content: '';
+  inset: -220% -10% -230% 22%;
+  background: repeating-radial-gradient(
+    ellipse at center,
+    transparent 0 15px,
+    #ffffff17 16px,
+    transparent 17px 24px
+  );
+  transform: rotate(-25deg) scaleX(0.55);
+  pointer-events: none;
+}
+.manager .managerHero .eyebrow {
+  color: var(--ui-tint);
+  font-weight: 650;
+  font-size: 12px;
+  letter-spacing: 1.9px;
+  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 8px;
+}
+.manager .managerHero h1 {
+  font-weight: 700;
+  font-size: clamp(28px, 3vw, 40px);
+  margin-bottom: 12px;
+}
+.manager .hostChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--muted);
+  padding: 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.manager .hostChip:hover {
+  color: var(--text);
+}
+.manager .btn,
+.manager .panel .btn,
+.manager .extraActions summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  text-decoration: none;
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text);
+  padding: 10px 15px;
+  font:
+    600 14px/1.4 'Segoe UI',
+    sans-serif;
+}
+.manager .btn.green,
+.manager .panel .btn.green {
+  background: var(--ui-primary);
+  color: white;
+}
+.manager .managerHero .btn {
+  padding: 12px 19px;
+  background: white;
+  color: #101827;
+  white-space: nowrap;
+  box-shadow: 0 6px 24px #02061720;
+}
+.manager .btn.red,
+.manager [data-action^='delete'] {
+  color: #ff9797;
+}
+body[data-theme='light'] .manager [data-action^='delete'] {
+  color: #a72434;
+}
+.manager .btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.manager .btn:not(:disabled):hover,
+.manager .extraActions summary:hover {
+  filter: brightness(1.13);
+  border-color: var(--ui-tint);
+}
+.manageTabs,
+.manageSearch,
+.manager .topbar,
+.manager :is(.homebrew-actions, .payload-actions) {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.manageTabs {
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 20px;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.manageTabs button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 3px solid transparent;
+  padding: 12px 9px;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--muted);
+}
+.manageTabs button[aria-pressed='true'] {
+  border-color: var(--ui-tint);
+  color: var(--text);
+}
+.manageTabs button:hover {
+  color: var(--text);
+}
+#libraryCount,
+.fileBadge {
+  background: var(--panel-soft);
+  font-size: 12px;
+  line-height: 1.45;
+  border-radius: 8px;
+  padding: 3px 8px;
+  font-weight: 600;
+  color: var(--ui-tint);
+}
+.manageSearch label,
+.manageSearch select {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  height: 44px;
+  color: var(--muted);
+  font: inherit;
+  min-width: 0;
+}
+.manageSearch label {
+  flex: 1;
+}
+.manageSearch label:focus-within {
+  border-color: var(--ui-tint);
+}
+.manageSearch select {
+  color: var(--text);
+  cursor: pointer;
+}
+.manageSearch input {
+  min-width: 0;
+  width: 100%;
+  font: inherit;
+  outline: none !important;
+  color: var(--text);
+  background: none;
+  border: none;
+}
+.manageSearch input::placeholder {
+  color: var(--muted);
+}
+.manager .listHint {
+  margin: 14px 0 10px 3px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.managerList,
+#payloadUpdateList {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.manager :is(.homebrew-item, .payload-item) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.manager :is(.homebrew-item, .payload-item):hover {
+  border-color: color-mix(in srgb, var(--ui-tint) 48%, transparent);
+}
+.manager .fileGlyph {
+  height: 52px;
+  width: 52px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--ui-primary) 38%, transparent),
+    var(--panel-soft)
+  );
+  color: var(--ui-tint);
+  font-size: 22px;
+  border: 1px solid var(--border);
+}
+.manager :is(.homebrew-name, .payload-name) {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.manager :is(.homebrew-name, .payload-name) strong {
+  font-weight: 650;
+  font-size: 17px;
+}
+.manager :is(.homebrew-name, .payload-name) :is(small, .homebrew-folder) {
+  display: block;
+  margin-top: 3px;
+  font-size: 13px;
+}
+.manager .fileBadge {
+  display: inline-block;
+  margin-left: 10px;
+  vertical-align: 1px;
+}
+.manager [data-tags~='installed'] .fileBadge {
+  color: #62e1b4;
+  background: #00bf841c;
+}
+[data-theme='light'] .manager [data-tags~='installed'] .fileBadge {
+  color: #036442;
+}
+.manager .extraActions {
+  position: relative;
+}
+.manager .extraActions summary {
+  height: 40px;
+  width: 40px;
+  list-style: none;
+  padding: 0;
+  font-size: 16px;
+}
+.extraActions summary::-webkit-details-marker {
+  display: none;
+}
+.extraActions > div {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  display: grid;
+  gap: 3px;
+  z-index: 30;
+  width: 196px;
+  background: var(--ui-card);
+  padding: 7px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  box-shadow: 0 16px 54px #0006;
+}
+.extraActions.above > div {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+.manager .extraActions > div .btn {
+  width: 100%;
+  justify-content: start;
+  background: none;
+  border-color: transparent;
+}
+.manager .extraActions > div .green {
+  color: var(--text);
+}
+.manager .extraActions > div .btn:hover {
+  background: var(--panel-soft);
+}
+.manager .empty {
+  padding: 44px 20px;
+  border: 1px dashed var(--border);
+  background: var(--surface);
+  text-align: center;
+  border-radius: 16px;
+}
+.manager .manageForm h2 {
+  margin-bottom: 14px;
+}
+.manager .field {
+  display: grid;
+  gap: 8px;
+  margin: 16px 0;
+  font-weight: 600;
+}
+.manager .field input {
+  width: 100%;
+  padding: 13px;
+  font: inherit;
+}
+.manager .field input[type='file'] {
+  border: 1px dashed var(--ui-tint);
+  padding: 26px 18px;
+  font-weight: 400;
+}
+.manager .field input::file-selector-button {
+  padding: 10px 14px;
+  background: var(--ui-primary);
+  color: white;
+  border: 0;
+  border-radius: 9px;
+  margin-right: 14px;
+  cursor: pointer;
+}
+.manager .checkrow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 16px 0;
+}
+.manager .checkrow input {
+  margin-top: 5px;
+  accent-color: var(--ui-primary);
+}
+.manager .manageForm > .btn {
+  margin-top: 16px;
+}
+.manager .help-box {
+  padding: 14px;
+  background: var(--panel-soft);
+  border-radius: 12px;
+  margin: 12px 0;
+  color: var(--muted);
+}
+.manager .topbar {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.manager #payloadUpdateList .payload-item {
+  grid-template-columns: minmax(0, 1fr) auto;
+  background: var(--panel-soft);
+}
+.manager #payloadUpdateList .payload-actions {
+  max-width: 400px;
+  flex-wrap: wrap;
+}
+.manager #payloadEngineVersion a {
+  color: var(--ui-tint) !important;
+}
+body.wallpaper .manager :is(.manageTabs, .listHint) {
+  background: #081528d9;
+  border-radius: 11px;
+  padding: 6px 12px;
+}
+body.wallpaper .manager .listHint {
+  display: inline-block;
+}
+@media (max-width: 1110px) {
+  .manager :is(.homebrew-item, .payload-item),
+  .manager #payloadUpdateList .payload-item {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 12px;
+  }
+  .manager :is(.homebrew-actions, .payload-actions) {
+    grid-column: 1/-1;
+    flex-wrap: wrap;
+  }
+  .manager #payloadUpdateList .payload-name {
+    grid-column: 1/-1;
+  }
+  .manager .extraActions {
+    margin-left: auto;
+  }
+}
+@media (max-width: 700px) {
+  .manager .managerHero {
+    padding: 18px;
+    flex-wrap: wrap;
+    min-height: 0;
+  }
+  .manager .managerHero .btn {
+    font-size: 13px;
+    padding: 10px 14px;
+  }
+  .manageTabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 10px;
+    scrollbar-width: thin;
+    margin-bottom: 14px;
+  }
+  .manageTabs button {
+    white-space: nowrap;
+    padding: 10px 4px;
+    font-size: 13px;
+  }
+  .manageTabs button i {
+    display: none;
+  }
+  .manageSearch {
+    flex-wrap: wrap;
+  }
+  .manageSearch label {
+    flex-basis: 100%;
+  }
+  .manageSearch select {
+    flex: 1;
+  }
+  .manager :is(.homebrew-item, .payload-item) {
+    padding: 13px;
+    gap: 10px;
+  }
+  .manager .fileGlyph {
+    width: 40px;
+    height: 44px;
+    font-size: 18px;
+  }
+  .manager :is(.homebrew-actions, .payload-actions) .btn {
+    font-size: 13px;
+    padding: 9px 10px;
+  }
+  .manager .extraActions summary {
+    width: 36px;
+    height: 36px;
+  }
+  .manager .fileBadge {
+    margin-left: 5px;
+    font-size: 11px;
+  }
+  .manager :is(.homebrew-actions, .payload-actions) {
+    gap: 6px;
+  }
+}
+.desk .folder-cover.missingCover {
+  background: linear-gradient(145deg, var(--ui-primary), var(--ui-second));
+  opacity: 0.58;
+  cursor: default;
+}
+body:has(.extraActions[open]) #activityDock {
+  visibility: hidden;
+}
+body[data-theme] .manager .manageForm input[type='file'] {
+  max-width: 100%;
+  min-width: 0;
+}
+body.wallpaper .manager .manageSearch .btn {
+  background: var(--surface);
+}
+body.wallpaper .manager .managerHero .btn {
+  color: #142038;
+}
+@media (max-width: 700px) {
+  .manager .manageTabs {
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    overflow: visible;
+  }
+  .manager .manageTabs button {
+    padding: 8px 3px;
+  }
+  .manager .manageTabs:has([data-view='updates']) [data-view='settings'] {
+    font-size: 0;
+    gap: 0;
+    padding: 10px 6px;
+  }
+  .manager .manageTabs:has([data-view='updates']) [data-view='settings'] i {
+    display: block;
+    font-size: 15px;
+  }
+  .manager .managerHero > div {
+    min-width: 0;
+  }
+  .manager .managerHero .hostChip {
+    overflow-wrap: anywhere;
+  }
+  body.wallpaper .manager .manageTabs {
+    padding: 4px 8px;
+  }
+}
+@media (max-width: 450px) {
+  .manager .manageTabs:has([data-view='updates']) {
+    gap: 4px 9px;
+  }
+  .manager .manageTabs:has([data-view='updates']) [data-view='sync'] {
+    font-size: 0;
+    gap: 0;
+  }
+  .manager .manageTabs:has([data-view='updates']) [data-view='sync']::after {
+    content: 'Import';
+    font-size: 13px;
+  }
+}
+
+.manager [hidden],
+.manager #options[hidden] {
+  display: none !important;
+}
+.manager :is(.remote-list, .links-grid, .target-grid, .upload-list) {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.manager :is(.link-card, .remote-item, .target-card, .upload-item) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 16px;
+  text-decoration: none;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.manager :is(.link-card, .remote-item, .target-card):hover,
+.manager .target-card:has(:checked) {
+  border-color: var(--ui-tint);
+}
+.manager :is(.link-card, .target-card) small,
+.remote-item .muted,
+.manager .help-box,
+.manager .path-box {
+  font-size: 14px;
+  color: var(--muted);
+  grid-column: 2;
+}
+.manager .link-card .link-icon,
+.manager .target-card input {
+  grid-row: 1/3;
+  color: var(--ui-tint);
+  accent-color: var(--ui-primary);
+}
+.manager .link-icon {
+  display: grid;
+  place-items: center;
+  background: var(--panel-soft);
+  width: 48px;
+  height: 48px;
+  font-size: 20px;
+  border-radius: 12px;
+}
+.manager .link-card::after {
+  content: '→';
+  grid-area: 1/3/3/4;
+  color: var(--ui-tint);
+  font-size: 21px;
+}
+.manager .target-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  margin: 12px 0;
+}
+.manager .target-card {
+  cursor: pointer;
+  background: var(--panel-soft);
+  gap: 4px 10px;
+}
+.manager .upload-item {
+  display: block;
+}
+.manager :is(.upload-list, .path-box, .help-box, .button-row) {
+  margin-top: 16px;
+}
+.manager :is(.help-box, .path-box) {
+  margin-bottom: 16px;
+}
+.manager .button-row,
+.manager .covers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.manager .field input,
+.manager .field {
+  min-width: 0;
+}
+.manager .field {
+  grid-template-columns: minmax(0, 1fr);
+}
+.manager .manageSearch:has(label:only-child) label {
+  width: 100%;
+  flex: 1;
+}
+.manager #preferences.hostChip {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  width: auto;
+  color: var(--muted);
+}
+.manager .managerHero .btn {
+  line-height: 1.4;
+}
+.manager .manageTabs button,
+.manager .hostChip {
+  background: transparent;
+  border-width: 0 0 3px;
+  border-radius: 0;
+}
+.manager .hostChip {
+  border: 0;
+}
+.manager .shelf {
+  padding-top: 8px;
+}
+.manager .remote-item .muted {
+  margin-top: 4px;
+}
+@media (max-width: 640px) {
+  .manager .remote-item {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 14px;
+    gap: 8px;
+  }
+  .manager .remote-item .fileGlyph {
+    display: none;
+  }
+  .manager .remote-actions .btn {
+    padding: 10px;
+    font-size: 12px;
+  }
+  .manager .manageTabs:has([data-view='covers'], [data-view='packages']) {
+    gap: 0;
+    justify-content: space-between;
+  }
+  .manager .manageTabs:has([data-view='covers'], [data-view='packages']) button {
+    font-size: 12px;
+    padding-inline: 3px;
+  }
+  .manager .manageTabs:has([data-view='covers']) b {
+    display: none;
+  }
+}
+
+.portal .landing .managerHero h1 {
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  background: none;
+  box-shadow: none;
+  border: 0;
+}
+.desk .folder-cover.missingCover {
+  content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cg fill='none' stroke='%23cedcff' stroke-width='2' stroke-linejoin='round'%3E%3Crect x='11' y='13' width='26' height='22' rx='4'/%3E%3Ccircle cx='19' cy='20' r='2'/%3E%3Cpath d='M12 31l7-6 5 4 6-7 7 8'/%3E%3C/g%3E%3C/svg%3E");
+}

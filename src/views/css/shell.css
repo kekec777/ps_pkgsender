@@ -1,0 +1,173 @@
+/* Shared frame for the picker and standalone managers. */
+.portal {
+  margin: 0;
+  min-height: 100vh;
+  --panel-soft: #ffffff0d;
+  --panel: #141d2e;
+  --panel-2: #1a263b;
+}
+.portal *,
+.portal *::before,
+.portal *::after {
+  box-sizing: border-box;
+}
+.portal[data-theme='dark'] {
+  --bg: #060a12;
+  --text: #f2f6ff;
+  --muted: #a3b1c9;
+  --border: #263248;
+  background: var(--bg);
+  color: var(--text);
+}
+.portal[data-theme='light'] {
+  --bg: #eef4fb;
+  --text: #101827;
+  --muted: #526178;
+  --border: #d4deed;
+  --panel: #fff;
+  --panel-2: #f5f8fc;
+  --panel-soft: #1627440d;
+  background: var(--bg);
+  color: var(--text);
+}
+.portal :is(button, summary) {
+  cursor: pointer;
+}
+.portal :focus-visible {
+  outline: 2px solid var(--highlight);
+  outline-offset: 2px;
+}
+.portal #navigation button,
+.portal .mobileBar button {
+  font: inherit;
+}
+.portal :is(.mobileBar, #navigation) a {
+  text-decoration: none;
+}
+#navigation a.brand[aria-current] {
+  background: transparent;
+  color: var(--text);
+}
+#navigation a.brand[aria-current] i {
+  color: #81afff;
+}
+.portal .hero,
+.portal .panel {
+  box-shadow: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: clamp(16px, 2vw, 24px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.portal .hero {
+  margin-bottom: 18px;
+}
+.portal .hero h1,
+.portal .landing h1 {
+  font-size: clamp(24px, 3vw, 32px);
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  margin: 0 0 8px;
+}
+.portal .hero p:last-child {
+  margin: 0;
+  font-size: 15px;
+}
+.portal .eyebrow {
+  color: var(--highlight);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+.portal h2 {
+  font-size: 20px;
+  letter-spacing: -0.02em;
+}
+.portal .panel .btn {
+  font:
+    600 14px/1.35 'Segoe UI',
+    sans-serif;
+  border-radius: 10px;
+  white-space: normal;
+}
+.portal
+  .panel
+  .btn:not(.green, .red, .secondary, .danger, .ghost, .warning, .yellow, .dark, .gray, .outline) {
+  background: #245fc9;
+}
+.portal .panel :is(input:not([type='checkbox'], [type='radio']), select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+.portal .desk :is(.grid, .tools-grid, .links-grid, .field, .actions, .remote-item) > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.portal .link-card {
+  background: var(--panel-2);
+  border-radius: 14px;
+  color: var(--text);
+}
+.portal .link-icon {
+  color: var(--highlight);
+}
+.portal .status {
+  background: var(--panel-soft);
+}
+.portal .landing h1 {
+  margin: 12px 0 22px;
+}
+.landing .systems a {
+  min-width: 0;
+  color: #f2f6ff;
+  text-decoration: none;
+}
+.landing .systems h2 {
+  font-size: 26px;
+}
+.landing .systems small {
+  color: #b4c5df;
+}
+.hostLink {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 22px;
+  text-decoration: none;
+  color: var(--highlight);
+}
+.hostLink:hover {
+  text-decoration: underline;
+}
+@media (max-width: 1180px) {
+  .portal .grid,
+  .portal .tools-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .portal .links-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .portal .links-grid,
+  .portal .remote-item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .portal .landing h1 {
+    margin: 10px 0 16px;
+  }
+}
+.portal[data-theme='light'] .panel .btn.secondary {
+  background: #e2ebf8;
+  color: #183866;
+}
+.portal[data-theme='light'] .panel :is(.notice, .help, .hint, .info) {
+  color: var(--text);
+}

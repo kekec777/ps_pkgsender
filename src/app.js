@@ -1,3 +1,5 @@
+const { artwork, storeArtwork, serialMatches } = require('./cover-match');
+const { navigation, mobileBar } = require('./navigation');
 const express = require('express');
 const morgan = require('morgan');
 const mustacheExpress = require('mustache-express');
@@ -215,8 +217,7 @@ function normalizeSearchTitle(value) {
 
 
 const coverTitleAliases = {
-  CUSA00667: 'SingStar Mega Hits',
-  CUSA00501: 'SingStar Ultimate Party',
+  ...Object.fromEntries(Object.entries(artwork).map(([id, entry]) => [id, entry.title])),
   SCUS97399: 'God of War',
   SCES54206: 'God of War II',
   SLUS22184: 'Resident Evil Code Veronica X',
@@ -249,7 +250,7 @@ function cleanCoverSearchTitle(value) {
   const alias = getBestAliasTitle(value);
   if (alias) return alias;
 
-  let text = String(value || '');
+  let text = String(value || '').replace(/_+(?=(?:PPSA|CUSA)\d{5})/gi, ' ').replace(/((?:PPSA|CUSA)\d{5})_/gi, '$1 ');
 
   // Remove filename extension and common scene/update/version/FW noise.
   text = text
@@ -393,6 +394,7 @@ app.use('/webfonts', express.static(path.join(__dirname, '../node_modules/@forta
 app.use('/css', express.static(path.join(__dirname, '../node_modules/bootstrap/dist/css')));
 app.use('/js', express.static(path.join(__dirname, '../node_modules/bootstrap/dist/js')));
 app.use('/css', express.static(path.join(__dirname, 'views/css')));
+app.use('/js', express.static(path.join(__dirname, 'views/js')));
 app.use('/public', express.static(path.join(__dirname, 'public')));
 app.use('/ps5/relapse', express.static(ps5RelapseDir, { extensions: ['html'] }));
 app.use('/ps5/payload-files', express.static(ps5PayloadDir, { dotfiles: 'deny', fallthrough: false }));
@@ -530,6 +532,7 @@ function renderPackageLibrary(req, res, next, consoleType = 'ps4') {
 
     res.render('index', {
       ...getConsoleViewData(consoleType),
+      navigation: navigation(consoleType), mobileBar,
       dirs,
       hasDirs: dirs.length > 0,
       totalDirs: dirs.length,
@@ -733,7 +736,7 @@ async function processInstallQueue() {
 
 
 app.get('/', (req, res) => {
-  res.type('html').send(renderConsoleSelectPage());
+  res.render('home', { navigation: navigation('home'), mobileBar, dpiPort: ps5DpiPort, relapseAvailable: fs.existsSync(ps5RelapseDir) });
 });
 
 app.get('/ps4', (req, res, next) => {
@@ -1798,6 +1801,19 @@ app.get('/ps5/helper', (req, res) => {
   res.redirect('/ps5/tools');
 });
 
+const coverPicker = require('./cover-picker')(app, {
+  getLibrary: type => flattenPkgs(getPkgsForConsole(type)),
+  platformOf: getCoverPlatform,
+  systemOf: getLibretroCoverSystem,
+  regionScore: coverRegionScore,
+  loadIndex: loadLibretroCoverIndex,
+  searchName: buildCoverSourceTitle,
+  extractId: extractTitleId,
+  gridSearch: findCoverUrlFromSteamGridDB,
+  loadMap: loadCoverMap,
+  findStore: id => findCoverUrlFromPlayStationStore(id, coverStoreRegions.slice(0, 1), 3000)
+});
+
 app.get('/api/covers/missing', (req, res, next) => {
   try {
     const consoleType = getRequestedConsoleType(req);
@@ -1888,7 +1904,7 @@ async function runMissingCoverDownload(onProgress = null, consoleType = 'ps4', p
 
   for (let i = 0; i < missing.length; i += 1) {
     const item = missing[i];
-    const titleId = extractTitleId(item.lookupText);
+    const titleId = item.artworkId || extractTitleId(item.package) || extractTitleId(item.lookupText);
 
     emit({
       kind: 'item-start',
@@ -2026,7 +2042,7 @@ async function runMissingCoverDownload(onProgress = null, consoleType = 'ps4', p
     } catch (error) {
       let fallbackSaved = false;
 
-      if (['ps4', 'ps5'].includes(item.platform) && item.searchTitle && !String(lookup.source || '').includes('playstation-store-search')) {
+      if (!item.artworkId && ['ps4', 'ps5'].includes(item.platform) && item.searchTitle && !String(lookup.source || '').includes('playstation-store-search')) {
         const fallbackLookup = await findCoverUrlByStoreSearch(item.searchTitle);
 
         if (fallbackLookup.url) {
@@ -2053,7 +2069,7 @@ async function runMissingCoverDownload(onProgress = null, consoleType = 'ps4', p
         }
       }
 
-      if (!fallbackSaved && titleId && coverEnableOrbisPatches && !String(lookup.source || '').includes('orbispatches')) {
+      if (!fallbackSaved && isCusaTitleId(titleId) && coverEnableOrbisPatches && !String(lookup.source || '').includes('orbispatches')) {
         const orbisLookup = await findCoverUrlFromOrbisPatches(titleId);
 
         if (orbisLookup.url) {
@@ -2230,6 +2246,13 @@ function flattenPkgs(pkgs) {
     .map((root) => {
       const rootPkgs = pkgs[root].sort((a, b) => a.name.localeCompare(b.name));
       rootPkgs.forEach((pkg) => {
+        // Keep the current image visible until a replacement has downloaded.
+        const id = extractTitleId(pkg.name) || extractTitleId(pkg.root);
+        if (pkg.platform === 'ps5' && Object.hasOwn(artwork, id)) {
+          pkg.artworkId = id;
+          pkg.imgname = resolveExistingCoverFilename(coverImagesPath, 'store-' + id + '.jpg');
+          if (imageExists(coverImagesPath, pkg.imgname)) pkg.imgUrl = encodePublicImageUrl('images', pkg.imgname);
+        }
         pkg.displayName = getPkgDisplayName(pkg);
         pkg.shortDisplayName = pkg.shortDisplayName || pkg.displayName;
         pkg.platformLabel = pkg.platformLabel || 'PS4';
@@ -2241,9 +2264,13 @@ function flattenPkgs(pkgs) {
       const bytes = rootPkgs.reduce((sum, pkg) => sum + pkg.bytes, 0);
       const firstPkg = rootPkgs[0] || { imgname: 'folder.png', platformLabel: 'PS4', root };
       const folderThumbBase = firstPkg.root || root;
-      const folderThumbname = resolveExistingCoverFilename(thumbnailImagesPath, `${safeFileBase(folderThumbBase)}.jpg`);
+      const originalThumb = resolveExistingCoverFilename(thumbnailImagesPath, `${safeFileBase(folderThumbBase)}.jpg`);
 
-      return {
+      const folderThumbname = firstPkg.artworkId
+        ? resolveExistingCoverFilename(thumbnailImagesPath, 'store-' + firstPkg.artworkId + '.jpg')
+        : originalThumb;
+      const visibleThumb = firstPkg.artworkId && !imageExists(thumbnailImagesPath, folderThumbname) ? originalThumb : folderThumbname;
+      return coverPicker.decorate({
         id: crypto.randomUUID(),
         root,
         count: rootPkgs.length,
@@ -2253,10 +2280,10 @@ function flattenPkgs(pkgs) {
         bytes,
         folderImgname: firstPkg.imgname,
         folderThumbname,
-        folderThumbUrl: encodePublicImageUrl('thumbnail', folderThumbname),
+        folderThumbUrl: encodePublicImageUrl('thumbnail', visibleThumb),
         folderFallbackThumbUrl: firstPkg.imgUrl || encodePublicImageUrl('images', firstPkg.imgname || 'folder.png'),
         pkgs: rootPkgs
-      };
+      });
     });
 }
 
@@ -5507,174 +5534,6 @@ async function deployPs5HomebrewApp(folderName, options = {}) {
 }
 
 
-function renderPs5StandaloneNavCss() {
-  return `
-    .ps5-page-nav {
-      width: 100%;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 14px;
-      margin: 0 0 18px;
-      padding: 14px 16px;
-      color: var(--text);
-      background: rgba(15, 23, 42, 0.72);
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      border-radius: 20px;
-      box-shadow: 0 14px 46px rgba(0, 0, 0, 0.24);
-    }
-
-    .ps5-nav-left,
-    .ps5-nav-actions {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-
-    .ps5-current-badge {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-width: 70px;
-      padding: 8px 13px;
-      color: #fff;
-      background: linear-gradient(135deg, #2563eb, #0ea5e9);
-      border-radius: 999px;
-      font-weight: 1000;
-      letter-spacing: -.04em;
-    }
-
-    .ps5-nav-title {
-      display: grid;
-      gap: 2px;
-    }
-
-    .ps5-nav-title strong {
-      line-height: 1;
-    }
-
-    .ps5-nav-title span {
-      color: var(--muted);
-      font-size: .88rem;
-    }
-
-    .ps5-nav-button {
-      min-height: 34px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      padding: 7px 10px;
-      color: #fff;
-      text-decoration: none;
-      font-size: .84rem;
-      font-weight: 950;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: 999px;
-      background: rgba(2, 6, 23, 0.28);
-      box-shadow: inset 0 1px 0 rgba(255,255,255,.08);
-      white-space: nowrap;
-    }
-
-    .ps5-nav-button:hover,
-    .ps5-nav-button.active {
-      color: #fff;
-      border-color: rgba(125, 211, 252, 0.50);
-      background: linear-gradient(135deg, #2563eb, #0ea5e9);
-    }
-
-    .ps5-nav-button i {
-      pointer-events: none;
-    }
-
-    @media (max-width: 900px) {
-      .ps5-page-nav {
-        align-items: stretch;
-        flex-direction: column;
-      }
-
-      .ps5-nav-left,
-      .ps5-nav-actions {
-        width: 100%;
-      }
-
-      .ps5-nav-actions .ps5-nav-button {
-        flex: 1 1 180px;
-      }
-    }
-  `;
-}
-
-function renderPs5NavBar(active = '') {
-  const title = active === 'payloads'
-    ? 'Payload / ELF manager'
-    : active === 'homebrew'
-      ? 'Homebrew app manager'
-      : active === 'switch'
-      ? 'Nintendo Switch / ProsperoEden'
-      : active === 'ps5sx2'
-      ? 'PS5SX2 / PCSX2 manager'
-      : active === 'retro'
-      ? 'Retro manager'
-      : active === 'links'
-      ? 'PS5 links'
-      : active === 'ps5upload'
-        ? 'PS5Upload web UI'
-        : active === 'tools'
-        ? 'Relapse / etaHEN tools'
-        : 'PS5 package library';
-
-  const subtitle = active === 'payloads'
-    ? 'Upload, manage and send PS5 payloads'
-    : active === 'homebrew'
-      ? 'Upload ZIP folders or EXFAT files directly to /data/homebrew'
-      : active === 'switch'
-        ? 'Upload keys, firmware, updates and mods to /data/prosperoeden'
-      : active === 'ps5sx2'
-        ? 'Upload BIOS files to /data/PCSX2/bios'
-      : active === 'retro'
-        ? 'Manage installed RetroArch / ES-DE ROMs'
-      : active === 'links'
-        ? 'Open web UIs running on the PS5'
-      : active === 'ps5upload'
-        ? 'Manage installs through the integrated ps5upload engine'
-        : active === 'tools'
-        ? 'Relapse host, ELF sender and etaHEN DPI'
-        : 'PS5 view: PS4 + PS5 packages';
-
-  const navButton = (href, icon, label, key) => `
-        <a class="ps5-nav-button${active === key ? ' active' : ''}" href="${href}">
-          <i class="fa-solid ${icon}"></i>
-          ${label}
-        </a>`;
-
-  return `
-    <section class="ps5-page-nav" aria-label="PS5 navigation">
-      <div class="ps5-nav-left">
-        <span class="ps5-current-badge">PS5</span>
-        <span class="ps5-nav-title">
-          <strong>${title}</strong>
-          <span>${subtitle}</span>
-        </span>
-      </div>
-      <div class="ps5-nav-actions">
-${navButton('/', 'fa-house', 'Main page', 'main')}
-${navButton('/ps5', 'fa-gamepad', 'PS5 library', 'ps5')}
-${navButton('/ps4', 'fa-gamepad', 'PS4 library', 'ps4')}
-${navButton('/ps5/payloads', 'fa-microchip', 'Payloads / ELF', 'payloads')}
-${navButton('/ps5/homebrew', 'fa-folder-tree', 'Homebrew apps', 'homebrew')}
-${navButton('/ps5/nintendoswitch', 'fa-gamepad', 'Nintendo Switch', 'switch')}
-${navButton('/ps5/ps5sx2', 'fa-compact-disc', 'PS5SX2', 'ps5sx2')}
-${navButton('/ps5/retro', 'fa-dice-d20', 'Retro', 'retro')}
-${navButton('/ps5/links', 'fa-link', 'PS5 links', 'links')}
-${navButton('/ps5/tools', 'fa-wrench', 'PS5 tools', 'tools')}
-      </div>
-    </section>`;
-}
-
-
-
 function renderPs5HomebrewPage() {
   const uploadLimit = process.env.PS5_HOMEBREW_UPLOAD_LIMIT || '2gb';
 
@@ -5686,235 +5545,83 @@ function renderPs5HomebrewPage() {
   <title>PS5 Homebrew Apps - PKG Sender</title>
   <link rel="stylesheet" href="/css/fontawesome.min.css">
   <link rel="stylesheet" href="/css/solid.min.css">
-  <style>
-    ${renderPs5StandaloneNavCss()}
 
-    :root {
-      --bg: #07111f;
-      --panel: rgba(15, 23, 42, 0.86);
-      --panel-2: rgba(30, 41, 59, 0.64);
-      --border: rgba(255,255,255,0.14);
-      --text: #eef3ff;
-      --muted: #a9b8d4;
-      --blue: #3b82f6;
-      --green: #22c55e;
-      --red: #ef4444;
-      --yellow: #f59e0b;
-    }
-
-    * { box-sizing: border-box; }
-
-    body {
-      margin: 0;
-      min-height: 100vh;
-      font-family: Inter, Segoe UI, Roboto, Arial, sans-serif;
-      color: var(--text);
-      background:
-        radial-gradient(circle at top left, rgba(59,130,246,.32), transparent 34rem),
-        radial-gradient(circle at bottom right, rgba(34,197,94,.18), transparent 38rem),
-        var(--bg);
-    }
-
-    .page {
-      width: min(1360px, calc(100vw - 48px));
-      margin: 0 auto;
-      padding: 18px 0 60px;
-    }
-
-    .hero,
-    .panel {
-      border: 1px solid var(--border);
-      background: var(--panel);
-      border-radius: 26px;
-      box-shadow: 0 24px 80px rgba(0,0,0,.32);
-      backdrop-filter: blur(18px);
-    }
-
-    .hero {
-      padding: 28px;
-      margin-bottom: 18px;
-    }
-
-    .eyebrow {
-      margin: 0 0 8px;
-      color: #93c5fd;
-      text-transform: uppercase;
-      letter-spacing: .12em;
-      font-size: .78rem;
-      font-weight: 1000;
-    }
-
-    h1, h2, h3, p { margin-top: 0; }
-
-    h1 {
-      margin-bottom: 10px;
-      font-size: clamp(2rem, 5vw, 4rem);
-      line-height: .95;
-      letter-spacing: -.07em;
-    }
-
-    .muted {
-      color: var(--muted);
-      line-height: 1.55;
-    }
-
-    .grid {
-      display: grid;
-      grid-template-columns: minmax(0, .95fr) minmax(0, 1.45fr);
-      gap: 18px;
-    }
-
-    .panel {
-      padding: 20px;
-      min-width: 0;
-    }
-
-    .field {
-      display: grid;
-      gap: 7px;
-      margin-bottom: 14px;
-    }
-
-    label {
-      color: var(--muted);
-      font-size: .85rem;
-      font-weight: 800;
-    }
-
-    input[type="text"],
-    input[type="number"],
-    input[type="password"],
-    input[type="file"] {
-      width: 100%;
-      color: var(--text);
-      background: rgba(2, 6, 23, .6);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 12px 13px;
-      outline: none;
-    }
-
-    .btn {
-      appearance: none;
-      border: 0;
-      cursor: pointer;
-      border-radius: 14px;
-      padding: 11px 14px;
-      color: #fff;
-      background: linear-gradient(135deg, #2563eb, #0ea5e9);
-      font-weight: 950;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      text-decoration: none;
-      white-space: nowrap;
-    }
-
-    .btn.secondary { background: rgba(255,255,255,.10); border: 1px solid var(--border); }
-    .btn.green { background: linear-gradient(135deg, #16a34a, #22c55e); }
-    .btn.red { background: linear-gradient(135deg, #dc2626, #ef4444); }
-    .btn:disabled { opacity: .55; cursor: not-allowed; }
-
-    .homebrew-list {
-      display: grid;
-      gap: 12px;
-    }
-
-    .homebrew-item {
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      align-items: stretch;
-      padding: 18px;
-      min-width: 0;
-      border: 1px solid var(--border);
-      background: var(--panel-2);
-      border-radius: 18px;
-    }
-
-    .homebrew-name {
-      display: grid;
-      gap: 4px;
-      min-width: 0;
-    }
-
-    .homebrew-name strong {
-      font-size: 1.12rem;
-      line-height: 1.35;
-      overflow-wrap: anywhere;
-    }
-    .homebrew-folder { font-size: .88rem; color: var(--muted); overflow-wrap: anywhere; }
-    .homebrew-title { font-weight: 850; }
-    .homebrew-name small { line-height: 1.45; overflow-wrap: anywhere; }
-
-    .homebrew-actions {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-      justify-content: flex-start;
-      align-items: center;
-    }
-    .homebrew-actions .btn { flex: 0 0 auto; }
-
-    .status {
-      min-height: 44px;
-      margin-top: 14px;
-      padding: 12px 14px;
-      border-radius: 16px;
-      border: 1px solid var(--border);
-      background: rgba(255,255,255,.06);
-      color: var(--muted);
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
-
-    .status.success { color: #bbf7d0; border-color: rgba(34,197,94,.35); }
-    .status.error { color: #fecaca; border-color: rgba(239,68,68,.40); }
-
-    .empty {
-      padding: 22px;
-      text-align: center;
-      color: var(--muted);
-      border: 1px dashed var(--border);
-      border-radius: 18px;
-    }
-
-    .help-box {
-      padding: 14px;
-      margin-top: 14px;
-      color: #dbeafe;
-      border: 1px solid rgba(125, 211, 252, 0.25);
-      border-radius: 16px;
-      background: rgba(14, 165, 233, 0.08);
-      line-height: 1.55;
-    }
-
-    @media (max-width: 900px) {
-      .grid { grid-template-columns: 1fr; }
-      .homebrew-actions .btn { flex: 1 1 145px; white-space: normal; }
-      .homebrew-item { padding: 14px; }
-    }
-  </style>
+  <link rel="stylesheet" href="/css/desk.css?v=3">
+  <link rel="stylesheet" href="/css/shell.css?v=3">
+  <link rel="stylesheet" href="/css/interface.css?v=6">
 </head>
-<body>
-  <main class="page">
-    ${renderPs5NavBar('homebrew')}
+<body class="portal" data-theme="pkgsender">
+  <div class="workspace">
+    ${navigation('homebrew')}
+    <main class="page desk manager">
+      ${mobileBar}
 
-    <section class="hero">
-      <p class="eyebrow">PS5</p>
-      <h1>Homebrew app manager</h1>
-      <p class="muted">
-        Local homebrew library is always available, even when your PS5 is offline. When online, it also shows the live PS5 <strong>/data/homebrew/</strong> directory. Download ZIP updates from GitHub, then use <strong>Sync to PS5</strong> to deploy. ZIP uploads are extracted and synced to an app folder; .exfat uploads are saved locally and transferred to /data/homebrew/ when PS5 is available.
-      </p>
+    <section class="hero managerHero">
+      <div>
+        <p class="eyebrow"><i class="fa-solid fa-gamepad"></i> PlayStation 5</p>
+        <h1>Homebrew apps</h1>
+        <button type="button" class="hostChip" data-view="settings"><i class="fa-solid fa-sliders"></i> <span id="hostLabel">Console settings</span></button>
+      </div>
+      <button type="button" class="btn green" data-view="upload"><i class="fa-solid fa-plus"></i> Add app</button>
     </section>
+    <div class="manageTabs" role="group" aria-label="Manager views">
+      <button data-view="library" aria-pressed="true"><i class="fa-solid fa-layer-group"></i> Library <b id="libraryCount">…</b></button>
+      <button data-view="upload"><i class="fa-solid fa-cloud-arrow-up"></i> Upload</button>
+      <button data-view="sync"><i class="fa-solid fa-arrows-rotate"></i> Import from PS5</button>
 
-    <section class="grid">
-      <article class="panel">
-        <p class="eyebrow">PS5Upload</p>
-        <h2>Deploy settings</h2>
-
-        <div class="field">
+      <button data-view="settings" title="Settings" aria-label="Settings"><i class="fa-solid fa-gear"></i> Settings</button>
+    </div>
+    <div id="statusBox" hidden></div>
+    <section data-pane="library">
+      <div class="manageSearch">
+        <label><i class="fa-solid fa-magnifying-glass"></i><input id="managerQuery" type="search" aria-label="Search library" placeholder="Search apps, folders or title IDs"></label>
+        <select id="managerFilter" aria-label="Filter library">
+          <option value="">All apps</option><option value="local">On server</option><option value="installed">On PS5</option><option value="exfat">EXFAT</option>
+        </select>
+        <button class="btn secondary" id="refreshBtn" type="button"><i class="fa-solid fa-rotate"></i> Refresh</button>
+      </div>
+      <p class="muted listHint" id="managerHint" role="status">Reading library…</p>
+      <div class="managerList" id="homebrewList"></div>
+      <div id="managerEmpty" class="empty" hidden>No matches. Try another name or filter.</div>
+    </section>
+    <section class="panel manageForm" data-pane="upload" hidden>
+      <h2>Add a homebrew app</h2>
+      <p class="muted">Choose a ZIP archive or an EXFAT file. Review the destination in Settings before uploading.</p>
+              <div class="field">
+          <label for="homebrewFile">Homebrew ZIP / EXFAT file</label>
+          <input id="homebrewFile" type="file" accept=".zip,.exfat">
+        </div>
+        <label class="checkrow" for="overwriteHomebrewOnPs5">
+          <input id="overwriteHomebrewOnPs5" type="checkbox">
+          <span>Overwrite matching files or app folders already on PS5. Unchecked by default.</span>
+        </label>
+        <p class="muted" style="margin-top:12px">
+          ZIP limit: ${escapeHtml(uploadLimit)}. EXFAT limit: ${escapeHtml(process.env.PS5_HOMEBREW_EXFAT_LIMIT_GB || '32')} GB. ZIP → /data/homebrew/&lt;folder&gt;/ · EXFAT saved locally first, then → /data/homebrew/&lt;filename&gt;.exfat.
+        </p>
+        <button class="btn green" id="uploadBtn" type="button">
+          <i class="fa-solid fa-upload"></i>
+          Upload to PS5
+        </button>
+    </section>
+    <section class="panel manageForm" data-pane="sync" hidden>
+      <h2>Import from PS5</h2>
+              <div class="help-box">
+          Copy installed homebrew folders from <strong>/data/homebrew/</strong> on the PS5
+          into this server's local homebrew library. Nothing is deleted on your PS5.
+        </div>
+        <label class="checkrow" for="overwriteHomebrewFromPs5">
+          <input id="overwriteHomebrewFromPs5" type="checkbox">
+          <span>Overwrite existing local homebrews (with backups). Leave unchecked to download only missing folders.</span>
+        </label>
+        <button class="btn secondary" id="syncAllHomebrewFromPs5Btn" type="button">
+          <i class="fa-solid fa-download"></i> Sync from PS5 to server
+        </button>
+        <div class="status" id="bulkHomebrewStatus" aria-live="polite" style="display:none"></div>
+    </section>
+    <section class="panel manageForm" data-pane="settings" hidden>
+      <h2>Connection settings</h2>
+      <p class="muted">These values apply to actions on this page.</p>
+              <div class="field">
           <label for="ps5Host">PS5 IP / host</label>
           <input id="ps5Host" type="text" value="${escapeHtml(currentPS5ipadr || '')}" placeholder="192.168.1.110">
         </div>
@@ -5933,65 +5640,14 @@ function renderPs5HomebrewPage() {
           and make sure ports <strong>9113</strong>/<strong>9114</strong> are reachable.
           The deploy target is <strong>/data/homebrew/&lt;folder&gt;</strong>, and the remote delete button removes that same folder from the PS5.
         </div>
-
-        <hr style="border:0;border-top:1px solid rgba(255,255,255,.12);margin:18px 0">
-
-        <p class="eyebrow">Reverse sync</p>
-        <h2>Sync homebrews from PS5</h2>
-        <div class="help-box">
-          Copy installed homebrew folders from <strong>/data/homebrew/</strong> on the PS5
-          into this server's local homebrew library. Nothing is deleted on your PS5.
-        </div>
-        <label class="checkrow" for="overwriteHomebrewFromPs5">
-          <input id="overwriteHomebrewFromPs5" type="checkbox">
-          <span>Overwrite existing local homebrews (with backups). Leave unchecked to download only missing folders.</span>
-        </label>
-        <button class="btn secondary" id="syncAllHomebrewFromPs5Btn" type="button">
-          <i class="fa-solid fa-download"></i> Sync from PS5 to server
-        </button>
-        <div class="status" id="bulkHomebrewStatus" aria-live="polite" style="display:none"></div>
-
-        <hr style="border:0;border-top:1px solid rgba(255,255,255,.12);margin:18px 0">
-
-        <p class="eyebrow">Upload</p>
-        <h2>Add homebrew ZIP or EXFAT</h2>
-
-        <div class="field">
-          <label for="homebrewFile">Homebrew ZIP / EXFAT file</label>
-          <input id="homebrewFile" type="file" accept=".zip,.exfat">
-        </div>
-
-        <button class="btn green" id="uploadBtn" type="button">
-          <i class="fa-solid fa-upload"></i>
-          Upload to PS5
-        </button>
-        <label class="checkrow" for="overwriteHomebrewOnPs5">
-          <input id="overwriteHomebrewOnPs5" type="checkbox">
-          <span>Overwrite matching files or app folders already on PS5. Unchecked by default.</span>
-        </label>
-        <p class="muted" style="margin-top:12px">
-          ZIP limit: ${escapeHtml(uploadLimit)}. EXFAT limit: ${escapeHtml(process.env.PS5_HOMEBREW_EXFAT_LIMIT_GB || '32')} GB. ZIP → /data/homebrew/&lt;folder&gt;/ · EXFAT saved locally first, then → /data/homebrew/&lt;filename&gt;.exfat.
-        </p>
-
-        <div class="status" id="statusBox">Ready.</div>
-      </article>
-
-      <article class="panel">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px">
-          <div>
-            <p class="eyebrow">Library</p>
-            <h2 style="margin:0">Installed PS5 homebrew &amp; local library</h2>
-          </div>
-          <button class="btn secondary" id="refreshBtn" type="button">
-            <i class="fa-solid fa-rotate"></i>
-            Refresh
-          </button>
-        </div>
-
-        <div class="homebrew-list" id="homebrewList"></div>
-      </article>
     </section>
-  </main>
+
+    </main>
+  </div>
+  <script src="/js/navigation.js?v=5"></script>
+  <script src="/js/interface.js?v=5"></script>
+  <script src="/js/manager.js?v=6"></script>
+
 
   <script>
     (function () {
@@ -6025,6 +5681,7 @@ function renderPs5HomebrewPage() {
         if (!statusBox) return;
         statusBox.className = 'status ' + (type || '');
         statusBox.textContent = message || '';
+        window.logActivity(message, type);
       }
 
       function escapeText(value) {
@@ -6095,12 +5752,11 @@ function renderPs5HomebrewPage() {
         apps.forEach(function (app) {
           var item = document.createElement('div');
           item.className = 'homebrew-item';
+          item.dataset.tags = [app.local ? 'local' : '', app.installed && app.ps5Online !== false ? 'installed' : '', !app.isDir ? 'exfat' : ''].join(' ');
+          item.dataset.presence = app.ps5Online === false ? 'Unknown' : app.installed ? 'Installed' : 'Server only';
           var local = app.localInfo;
           var source = app.source || {};
-          var ps5Presence = app.ps5Online === false ? 'PS5 offline · Installation status unknown' :
-            (app.installed ? 'Installed on PS5' : 'Not installed on PS5');
-          var meta = ps5Presence + ' · ' +
-            (app.isDir ? 'Folder' : 'File') + ' · ' +
+          var meta =
             (local ? ('Local: ' + local.sizeLabel + ' / ' + local.fileCount + ' files') : 'No local copy') +
             (source.installedTag ? ' · Synced: ' + source.installedTag : '');
           item.innerHTML =
@@ -6486,99 +6142,44 @@ function renderProsperoEdenPage() {
   <title>Nintendo Switch / ProsperoEden - PKG Sender</title>
   <link rel="stylesheet" href="/css/fontawesome.min.css">
   <link rel="stylesheet" href="/css/solid.min.css">
-  <style>
-    ${renderPs5StandaloneNavCss()}
-
-    :root {
-      --bg: #07111f;
-      --panel: rgba(15, 23, 42, 0.86);
-      --panel-2: rgba(30, 41, 59, 0.64);
-      --border: rgba(255,255,255,0.14);
-      --text: #eef3ff;
-      --muted: #a9b8d4;
-      --blue: #3b82f6;
-      --green: #22c55e;
-      --red: #ef4444;
-      --yellow: #f59e0b;
-    }
-
-    * { box-sizing: border-box; }
-
-    body {
-      margin: 0;
-      min-height: 100vh;
-      font-family: Inter, Segoe UI, Roboto, Arial, sans-serif;
-      color: var(--text);
-      background:
-        radial-gradient(circle at top left, rgba(239,68,68,.25), transparent 34rem),
-        radial-gradient(circle at bottom right, rgba(59,130,246,.20), transparent 38rem),
-        var(--bg);
-    }
-
-    .page { width: min(1360px, calc(100vw - 48px)); margin: 0 auto; padding: 18px 0 60px; }
-    .hero, .panel { border: 1px solid var(--border); background: var(--panel); border-radius: 26px; box-shadow: 0 24px 80px rgba(0,0,0,.32); backdrop-filter: blur(18px); }
-    .hero { padding: 28px; margin-bottom: 18px; }
-    .eyebrow { margin: 0 0 8px; color: #93c5fd; text-transform: uppercase; letter-spacing: .12em; font-size: .78rem; font-weight: 1000; }
-    h1, h2, h3, p { margin-top: 0; }
-    h1 { margin-bottom: 10px; font-size: clamp(2rem, 5vw, 4rem); line-height: .95; letter-spacing: -.07em; }
-    .muted { color: var(--muted); line-height: 1.55; }
-    .grid { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.4fr); gap: 18px; align-items: start; }
-    .panel { padding: 20px; min-width: 0; }
-    .field { display: grid; gap: 7px; margin-bottom: 14px; }
-    label { color: var(--muted); font-size: .85rem; font-weight: 800; }
-    input[type="text"], input[type="file"], select { width: 100%; color: var(--text); background: rgba(2, 6, 23, .6); border: 1px solid var(--border); border-radius: 14px; padding: 12px 13px; outline: none; }
-    .btn { appearance: none; border: 0; cursor: pointer; border-radius: 14px; padding: 11px 14px; color: #fff; background: linear-gradient(135deg, #2563eb, #0ea5e9); font-weight: 950; display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; white-space: nowrap; }
-    .btn.green { background: linear-gradient(135deg, #16a34a, #22c55e); }
-    .btn.red { background: linear-gradient(135deg, #dc2626, #ef4444); }
-    .btn.secondary { background: rgba(255,255,255,.10); border: 1px solid var(--border); }
-    .btn:disabled { opacity: .55; cursor: not-allowed; }
-    .status { min-height: 44px; margin-top: 14px; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--border); background: rgba(255,255,255,.06); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .status.success { color: #bbf7d0; border-color: rgba(34,197,94,.35); }
-    .status.error { color: #fecaca; border-color: rgba(239,68,68,.40); }
-    .help-box { padding: 14px; margin: 14px 0; color: #dbeafe; border: 1px solid rgba(125,211,252,.25); border-radius: 16px; background: rgba(14,165,233,.08); line-height: 1.55; }
-    .target-grid { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 14px; }
-    .target-card { display: grid; gap: 4px; padding: 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--panel-2); cursor: pointer; }
-    .target-card span { color: var(--text); font-weight: 950; }
-    .target-card small { color: var(--muted); overflow-wrap: anywhere; }
-    .upload-list, .remote-list { display: grid; gap: 10px; margin-top: 14px; }
-    .upload-item, .remote-item { padding: 12px 14px; border: 1px solid var(--border); border-radius: 16px; background: var(--panel-2); color: var(--muted); overflow-wrap: anywhere; }
-    .upload-item.success { color: #bbf7d0; }
-    .upload-item.error { color: #fecaca; }
-    .remote-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; }
-    .remote-item strong { color: var(--text); overflow-wrap: anywhere; }
-    .remote-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-    .empty { padding: 22px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: 18px; }
-    .section-stack { display: grid; gap: 18px; }
-    @media (max-width: 900px) { .grid, .target-grid { grid-template-columns: 1fr; } .remote-item { grid-template-columns: 1fr; } .remote-actions { justify-content: flex-start; } }
-  </style>
+  <link rel="stylesheet" href="/css/desk.css?v=3">
+  <link rel="stylesheet" href="/css/shell.css?v=3">
+  <link rel="stylesheet" href="/css/interface.css?v=6">
 </head>
-<body>
-  <main class="page">
-    ${renderPs5NavBar('switch')}
+<body class="portal" data-theme="pkgsender">
+  <div class="workspace">
+    ${navigation('switch')}
+    <main class="page desk manager">
+      ${mobileBar}
 
-    <section class="hero">
-      <p class="eyebrow">ProsperoEden</p>
-      <h1>Nintendo Switch manager</h1>
-      <p class="muted">
-        Upload your own dumped keys, firmware files, updates and mods to <strong>/data/prosperoeden</strong> through PS5Upload.
-        You can also list and delete ROMs currently stored in <strong>${escapeHtml(switchGameRemoteRoot)}</strong>.
-      </p>
+    <section class="hero managerHero">
+      <div>
+        <p class="eyebrow"><i class="fa-solid fa-gamepad"></i> PlayStation 5</p>
+<h1>Nintendo Switch</h1>
+        <button type="button" class="hostChip" data-view="settings"><i class="fa-solid fa-sliders"></i> <span id="hostLabel">Console settings</span></button>
+</div>
+      <button type="button" class="btn green" data-view="upload"><i class="fa-solid fa-plus"></i> Add files</button>
     </section>
-
-    <section class="grid">
-      <article class="panel">
-        <p class="eyebrow">Target</p>
-        <h2>PS5Upload settings</h2>
-
-        <div class="field">
-          <label for="ps5Host">PS5 IP / host</label>
-          <input id="ps5Host" type="text" value="${escapeHtml(currentPS5ipadr || '')}" placeholder="192.168.1.110">
-        </div>
-
-        <div class="help-box">
-          PS5Upload must be running on the PS5. Files are transferred from this container to the selected folder on the PS5.
-        </div>
-
+    <div class="manageTabs" role="group" aria-label="Manager views">
+<button type="button" data-view="library" aria-pressed="true"><i class="fa-solid fa-layer-group"></i> Library <b id="libraryCount"></b></button>
+<button type="button" data-view="upload" aria-pressed="false"><i class="fa-solid fa-cloud-arrow-up"></i> Upload</button>
+<button type="button" data-view="settings" aria-pressed="false"><i class="fa-solid fa-gear"></i> Settings</button>
+</div>
+<section data-pane="library" class="">
+      <div class="manageSearch">
+        <label><i class="fa-solid fa-magnifying-glass"></i><input id="managerQuery" type="search" aria-label="Search library" placeholder="Search ROMs"></label>
+        <select id="managerFilter" aria-label="Filter library"><option value="">All formats</option></select>
+        <button class="btn secondary" id="refreshRomsBtn" type="button"><i class="fa-solid fa-rotate"></i> Refresh</button>
+      </div>
+      <p class="muted listHint" id="managerHint" role="status">Reading library…</p>
+          <div class="remote-list" id="romList">
+            <div class="empty">Loading rom list...</div>
+          </div>
+      <div id="managerEmpty" class="empty" hidden>No matches. Try another name or filter.</div>
+</section>
+<section data-pane="upload" class="panel manageForm" hidden>
+          <p class="eyebrow">Upload</p>
+          <h2>Add files to ProsperoEden</h2>
         <p class="eyebrow">Folders</p>
         <div class="target-grid">
           <label class="target-card"><input type="radio" name="target" value="keys" checked><span>Keys</span><small>${escapeHtml(prosperoEdenFolders.keys)}</small></label>
@@ -6586,13 +6187,6 @@ function renderProsperoEdenPage() {
           <label class="target-card"><input type="radio" name="target" value="updates"><span>Updates</span><small>${escapeHtml(prosperoEdenFolders.updates)}</small></label>
           <label class="target-card"><input type="radio" name="target" value="mods"><span>Mods</span><small>${escapeHtml(prosperoEdenFolders.mods)}</small></label>
         </div>
-      </article>
-
-      <div class="section-stack">
-        <article class="panel">
-          <p class="eyebrow">Upload</p>
-          <h2>Add files to ProsperoEden</h2>
-
           <div class="field">
             <label for="prosperoFiles">Files</label>
             <input id="prosperoFiles" type="file" multiple>
@@ -6614,28 +6208,29 @@ function renderProsperoEdenPage() {
 
           <div class="status" id="statusBox">Ready.</div>
           <div class="upload-list" id="uploadList"></div>
-        </article>
+</section>
+<section data-pane="settings" class="panel manageForm" hidden>
+        <p class="eyebrow">Target</p>
+        <h2>PS5Upload settings</h2>
 
-        <article class="panel">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-            <div>
-              <p class="eyebrow">Remote ROMs</p>
-              <h2 style="margin:0">ProsperoEden roms</h2>
-              <p class="muted" style="margin:6px 0 0">${escapeHtml(switchGameRemoteRoot)}</p>
-            </div>
-            <button class="btn secondary" id="refreshRomsBtn" type="button">
-              <i class="fa-solid fa-rotate"></i>
-              Refresh roms
-            </button>
-          </div>
+        <div class="field">
+          <label for="ps5Host">PS5 IP / host</label>
+          <input id="ps5Host" type="text" value="${escapeHtml(currentPS5ipadr || '')}" placeholder="192.168.1.110">
+        </div>
 
-          <div class="remote-list" id="romList">
-            <div class="empty">Loading rom list...</div>
-          </div>
-        </article>
-      </div>
-    </section>
-  </main>
+        <div class="help-box">
+          PS5Upload must be running on the PS5. Files are transferred from this container to the selected folder on the PS5.
+        </div>      <p class="muted">
+        Upload your own dumped keys, firmware files, updates and mods to <strong>/data/prosperoeden</strong> through PS5Upload.
+        You can also list and delete ROMs currently stored in <strong>${escapeHtml(switchGameRemoteRoot)}</strong>.
+      </p>
+</section>
+
+    </main>
+  </div>
+  <script src="/js/navigation.js?v=5"></script>
+  <script src="/js/interface.js?v=5"></script>
+  <script src="/js/manager.js?v=6"></script>
 
   <script>
     const statusBox = document.getElementById('statusBox');
@@ -6650,6 +6245,7 @@ function renderProsperoEdenPage() {
     function setStatus(message, type) {
       statusBox.className = 'status ' + (type || '');
       statusBox.textContent = message || '';
+        window.logActivity(message, type);
     }
 
     function escapeText(value) {
@@ -6830,112 +6426,42 @@ function renderPs5sx2Page() {
   <title>PS5SX2 Manager - PKG Sender</title>
   <link rel="stylesheet" href="/css/fontawesome.min.css">
   <link rel="stylesheet" href="/css/solid.min.css">
-  <style>
-    ${renderPs5StandaloneNavCss()}
-
-    :root {
-      --bg: #07111f;
-      --panel: rgba(15, 23, 42, 0.86);
-      --panel-2: rgba(30, 41, 59, 0.64);
-      --border: rgba(255,255,255,0.14);
-      --text: #eef3ff;
-      --muted: #a9b8d4;
-      --blue: #3b82f6;
-      --green: #22c55e;
-      --red: #ef4444;
-    }
-
-    * { box-sizing: border-box; }
-
-    body {
-      margin: 0;
-      min-height: 100vh;
-      font-family: Inter, Segoe UI, Roboto, Arial, sans-serif;
-      color: var(--text);
-      background:
-        radial-gradient(circle at top left, rgba(59,130,246,.30), transparent 34rem),
-        radial-gradient(circle at bottom right, rgba(168,85,247,.18), transparent 38rem),
-        var(--bg);
-    }
-
-    .page { width: min(1360px, calc(100vw - 48px)); margin: 0 auto; padding: 18px 0 60px; }
-    .hero, .panel { border: 1px solid var(--border); background: var(--panel); border-radius: 26px; box-shadow: 0 24px 80px rgba(0,0,0,.32); backdrop-filter: blur(18px); }
-    .hero { padding: 28px; margin-bottom: 18px; }
-    .eyebrow { margin: 0 0 8px; color: #93c5fd; text-transform: uppercase; letter-spacing: .12em; font-size: .78rem; font-weight: 1000; }
-    h1, h2, h3, p { margin-top: 0; }
-    h1 { margin-bottom: 10px; font-size: clamp(2rem, 5vw, 4rem); line-height: .95; letter-spacing: -.07em; }
-    .muted { color: var(--muted); line-height: 1.55; }
-    .grid { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.4fr); gap: 18px; align-items: start; }
-    .panel { padding: 20px; min-width: 0; }
-    .field { display: grid; gap: 7px; margin-bottom: 14px; }
-    label { color: var(--muted); font-size: .85rem; font-weight: 800; }
-    input[type="text"], input[type="file"] { width: 100%; color: var(--text); background: rgba(2, 6, 23, .6); border: 1px solid var(--border); border-radius: 14px; padding: 12px 13px; outline: none; }
-    .btn { appearance: none; border: 0; cursor: pointer; border-radius: 14px; padding: 11px 14px; color: #fff; background: linear-gradient(135deg, #2563eb, #0ea5e9); font-weight: 950; display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; white-space: nowrap; }
-    .btn.green { background: linear-gradient(135deg, #16a34a, #22c55e); }
-    .btn.red { background: linear-gradient(135deg, #dc2626, #ef4444); }
-    .btn.secondary { background: rgba(255,255,255,.10); border: 1px solid var(--border); }
-    .btn:disabled { opacity: .55; cursor: not-allowed; }
-    .status { min-height: 44px; margin-top: 14px; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--border); background: rgba(255,255,255,.06); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .status.success { color: #bbf7d0; border-color: rgba(34,197,94,.35); }
-    .status.error { color: #fecaca; border-color: rgba(239,68,68,.40); }
-    .help-box { padding: 14px; margin: 14px 0; color: #dbeafe; border: 1px solid rgba(125,211,252,.25); border-radius: 16px; background: rgba(14,165,233,.08); line-height: 1.55; }
-    .upload-list, .remote-list { display: grid; gap: 10px; margin-top: 14px; }
-    .upload-item, .remote-item { padding: 12px; border: 1px solid var(--border); background: var(--panel-2); border-radius: 14px; color: var(--muted); overflow-wrap: anywhere; }
-    .upload-item.success { border-color: rgba(34,197,94,.35); color: #bbf7d0; }
-    .upload-item.error { border-color: rgba(239,68,68,.40); color: #fecaca; }
-    .remote-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; }
-    .remote-item strong { color: var(--text); overflow-wrap: anywhere; }
-    .remote-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-    .empty { padding: 22px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: 18px; }
-    .section-stack { display: grid; gap: 18px; }
-
-    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } .remote-item { grid-template-columns: 1fr; } .remote-actions { justify-content: flex-start; } }
-  </style>
+  <link rel="stylesheet" href="/css/desk.css?v=3">
+  <link rel="stylesheet" href="/css/shell.css?v=3">
+  <link rel="stylesheet" href="/css/interface.css?v=6">
 </head>
-<body>
-  <main class="page">
-    ${renderPs5NavBar('ps5sx2')}
+<body class="portal" data-theme="pkgsender">
+  <div class="workspace">
+    ${navigation('ps5sx2')}
+    <main class="page desk manager">
+      ${mobileBar}
 
-    <section class="hero">
-      <p class="eyebrow">PS5SX2 / PCSX2</p>
-      <h1>PS5SX2 manager</h1>
-      <p class="muted">
-        Upload your own legally dumped PS2 BIOS files to <strong>${escapeHtml(pcsx2BiosRemoteDir)}</strong>,
-        and manage PS2 games stored in <strong>${escapeHtml(ps2GameRemoteRoot)}</strong> on the PS5.
-      </p>
+    <section class="hero managerHero">
+      <div>
+        <p class="eyebrow"><i class="fa-solid fa-gamepad"></i> PlayStation 5</p>
+<h1>PS5SX2</h1>
+        <button type="button" class="hostChip" data-view="settings"><i class="fa-solid fa-sliders"></i> <span id="hostLabel">Console settings</span></button>
+</div>
+      <button type="button" class="btn green" data-view="upload"><i class="fa-solid fa-plus"></i> Add BIOS</button>
     </section>
-
-    <section class="grid">
-      <article class="panel">
-        <p class="eyebrow">Target</p>
-        <h2>Deploy settings</h2>
-
-        <div class="field">
-          <label for="ps5Host">PS5 IP / host</label>
-          <input id="ps5Host" type="text" value="${escapeHtml(currentPS5ipadr || '')}" placeholder="192.168.1.110">
-        </div>
-
-        <div class="field">
-          <label>Remote BIOS folder</label>
-          <input type="text" value="${escapeHtml(pcsx2BiosRemoteDir)}" readonly>
-        </div>
-
-        <div class="field">
-          <label>Remote games folder</label>
-          <input type="text" value="${escapeHtml(ps2GameRemoteRoot)}" readonly>
-        </div>
-
-        <div class="help-box">
-          PS5Upload must be running on the PS5. Use this page to upload BIOS files and delete PS2 games from the PS5SX2 games folder.
-        </div>
-
-        <p class="muted">
-          Accepted BIOS/support extensions: <strong>${escapeHtml(pcsx2BiosExtensions.join(', '))}</strong>. Extensionless support files are also allowed.
-        </p>
-      </article>
-
-      <div class="section-stack">
-        <article class="panel">
+    <div class="manageTabs" role="group" aria-label="Manager views">
+<button type="button" data-view="library" aria-pressed="true"><i class="fa-solid fa-layer-group"></i> Library <b id="libraryCount"></b></button>
+<button type="button" data-view="upload" aria-pressed="false"><i class="fa-solid fa-cloud-arrow-up"></i> BIOS upload</button>
+<button type="button" data-view="settings" aria-pressed="false"><i class="fa-solid fa-gear"></i> Settings</button>
+</div>
+<section data-pane="library" class="">
+      <div class="manageSearch">
+        <label><i class="fa-solid fa-magnifying-glass"></i><input id="managerQuery" type="search" aria-label="Search library" placeholder="Search PS2 games"></label>
+        <select id="managerFilter" aria-label="Filter library"><option value="">All formats</option></select>
+        <button class="btn secondary" id="refreshGamesBtn" type="button"><i class="fa-solid fa-rotate"></i> Refresh</button>
+      </div>
+      <p class="muted listHint" id="managerHint" role="status">Reading library…</p>
+          <div class="remote-list" id="gameList">
+            <div class="empty">Loading game list...</div>
+          </div>
+      <div id="managerEmpty" class="empty" hidden>No matches. Try another name or filter.</div>
+</section>
+<section data-pane="upload" class="panel manageForm" hidden>
           <p class="eyebrow">Upload</p>
           <h2>Add BIOS files</h2>
 
@@ -6961,27 +6487,40 @@ function renderPs5sx2Page() {
           <div class="status" id="statusBox">Ready.</div>
           <div class="upload-list" id="uploadList"></div>
         </article>
+</section>
+<section data-pane="settings" class="panel manageForm" hidden>
+        <p class="eyebrow">Target</p>
+        <h2>Deploy settings</h2>
 
-        <article class="panel">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-            <div>
-              <p class="eyebrow">Remote games</p>
-              <h2 style="margin:0">PCSX2 games</h2>
-              <p class="muted" style="margin:6px 0 0">${escapeHtml(ps2GameRemoteRoot)}</p>
-            </div>
-            <button class="btn secondary" id="refreshGamesBtn" type="button">
-              <i class="fa-solid fa-rotate"></i>
-              Refresh games
-            </button>
-          </div>
+        <div class="field">
+          <label for="ps5Host">PS5 IP / host</label>
+          <input id="ps5Host" type="text" value="${escapeHtml(currentPS5ipadr || '')}" placeholder="192.168.1.110">
+        </div>
 
-          <div class="remote-list" id="gameList">
-            <div class="empty">Loading game list...</div>
-          </div>
-        </article>
-      </div>
-    </section>
-  </main>
+        <div class="field">
+          <label>Remote BIOS folder</label>
+          <input type="text" value="${escapeHtml(pcsx2BiosRemoteDir)}" readonly>
+        </div>
+
+        <div class="field">
+          <label>Remote games folder</label>
+          <input type="text" value="${escapeHtml(ps2GameRemoteRoot)}" readonly>
+        </div>
+
+        <div class="help-box">
+          PS5Upload must be running on the PS5. Use this page to upload BIOS files and delete PS2 games from the PS5SX2 games folder.
+        </div>
+
+        <p class="muted">
+          Accepted BIOS/support extensions: <strong>${escapeHtml(pcsx2BiosExtensions.join(', '))}</strong>. Extensionless support files are also allowed.
+        </p>
+</section>
+
+    </main>
+  </div>
+  <script src="/js/navigation.js?v=5"></script>
+  <script src="/js/interface.js?v=5"></script>
+  <script src="/js/manager.js?v=6"></script>
 
   <script>
     const statusBox = document.getElementById('statusBox');
@@ -6996,6 +6535,7 @@ function renderPs5sx2Page() {
     function setStatus(message, type) {
       statusBox.className = 'status ' + (type || '');
       statusBox.textContent = message || '';
+        window.logActivity(message, type);
     }
 
     function escapeText(value) {
@@ -7169,67 +6709,53 @@ function renderPs5LinksPage() {
   <title>PS5 Links - PKG Sender</title>
   <link rel="stylesheet" href="/css/fontawesome.min.css">
   <link rel="stylesheet" href="/css/solid.min.css">
-  <style>
-    ${renderPs5StandaloneNavCss()}
-
-    :root {
-      --bg: #07111f;
-      --panel: rgba(15, 23, 42, 0.86);
-      --panel-2: rgba(30, 41, 59, 0.64);
-      --border: rgba(255,255,255,0.14);
-      --text: #eef3ff;
-      --muted: #a9b8d4;
-    }
-
-    * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; font-family: Inter, Segoe UI, Roboto, Arial, sans-serif; color: var(--text); background: radial-gradient(circle at top left, rgba(59,130,246,.32), transparent 34rem), radial-gradient(circle at bottom right, rgba(34,197,94,.18), transparent 38rem), var(--bg); }
-    .page { width: min(1220px, calc(100vw - 48px)); margin: 0 auto; padding: 18px 0 60px; }
-    .hero, .panel { border: 1px solid var(--border); background: var(--panel); border-radius: 26px; box-shadow: 0 24px 80px rgba(0,0,0,.32); backdrop-filter: blur(18px); }
-    .hero { padding: 28px; margin-bottom: 18px; }
-    .eyebrow { margin: 0 0 8px; color: #93c5fd; text-transform: uppercase; letter-spacing: .12em; font-size: .78rem; font-weight: 1000; }
-    h1, h2, h3, p { margin-top: 0; }
-    h1 { margin-bottom: 10px; font-size: clamp(2rem, 5vw, 4rem); line-height: .95; letter-spacing: -.07em; }
-    .muted { color: var(--muted); line-height: 1.55; }
-    .panel { padding: 22px; }
-    .field { display: grid; gap: 7px; margin-bottom: 18px; }
-    label { color: var(--muted); font-size: .85rem; font-weight: 800; }
-    input[type="text"] { width: 100%; color: var(--text); background: rgba(2, 6, 23, .6); border: 1px solid var(--border); border-radius: 14px; padding: 12px 13px; outline: none; }
-    .links-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-top: 18px; }
-    .link-card { display: grid; gap: 10px; min-height: 190px; padding: 18px; color: var(--text); text-decoration: none; border: 1px solid var(--border); border-radius: 22px; background: var(--panel-2); transition: transform .18s ease, border-color .18s ease, background .18s ease; }
-    .link-card:hover { transform: translateY(-3px); border-color: rgba(125,211,252,.42); background: rgba(30,41,59,.86); color: var(--text); }
-    .link-icon { width: 46px; height: 46px; display: grid; place-items: center; border-radius: 16px; background: rgba(59,130,246,.22); color: #bfdbfe; font-size: 1.25rem; }
-    .link-card strong { font-size: 1.15rem; }
-    .link-card small { color: var(--muted); overflow-wrap: anywhere; line-height: 1.45; }
-    .status { min-height: 44px; margin-top: 14px; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--border); background: rgba(255,255,255,.06); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-    @media (max-width: 900px) { .links-grid { grid-template-columns: 1fr; } }
-  </style>
+  <link rel="stylesheet" href="/css/desk.css?v=3">
+  <link rel="stylesheet" href="/css/shell.css?v=3">
+  <link rel="stylesheet" href="/css/interface.css?v=6">
 </head>
-<body>
-  <main class="page">
-    ${renderPs5NavBar('links')}
+<body class="portal" data-theme="pkgsender">
+  <div class="workspace">
+    ${navigation('links')}
+    <main class="page desk manager">
+      ${mobileBar}
 
-    <section class="hero">
-      <p class="eyebrow">PS5</p>
-      <h1>PS5 links</h1>
-      <p class="muted">Open web interfaces running directly on the PS5. The links update when you change the PS5 IP / host.</p>
+    <section class="hero managerHero">
+      <div>
+        <p class="eyebrow"><i class="fa-solid fa-gamepad"></i> PlayStation 5</p>
+<h1>PS5 links</h1>
+        <button type="button" class="hostChip" data-view="settings"><i class="fa-solid fa-sliders"></i> <span id="hostLabel">Console settings</span></button>
+</div>
+
     </section>
-
-    <section class="panel">
-      <div class="field">
-        <label for="ps5Host">PS5 IP / host</label>
-        <input id="ps5Host" type="text" value="${escapedHost}" placeholder="192.168.1.110">
+    <div class="manageTabs" role="group" aria-label="Manager views">
+<button type="button" data-view="library" aria-pressed="true"><i class="fa-solid fa-layer-group"></i> Services <b id="libraryCount"></b></button>
+<button type="button" data-view="settings" aria-pressed="false"><i class="fa-solid fa-gear"></i> Settings</button>
+</div>
+      <div class="status" id="statusBox">Enter PS5 IP and open a link.</div><section data-pane="library" class="">
+      <div class="manageSearch">
+        <label><i class="fa-solid fa-magnifying-glass"></i><input id="managerQuery" type="search" aria-label="Search library" placeholder="Search services or ports"></label>
       </div>
-
+      <p class="muted listHint" id="managerHint" role="status">Reading library…</p>
       <div class="links-grid">
         <a class="link-card" id="pldmgrLink" href="#" target="_blank" rel="noopener"><span class="link-icon"><i class="fa-solid fa-list-check"></i></span><strong>PLDMGR</strong><small>Payload Manager web UI on port 8084.</small></a>
         <a class="link-card" id="retroarchLink" href="#" target="_blank" rel="noopener"><span class="link-icon"><i class="fa-solid fa-gamepad"></i></span><strong>RetroArch WebUI</strong><small>RetroArch remote/web interface on port 6769.</small></a>
         <a class="link-card" id="ps5FileWebuiLink" href="#" target="_blank" rel="noopener"><span class="link-icon"><i class="fa-solid fa-folder-open"></i></span><strong>PS5 File WebUI</strong><small>PS5 file web UI manager on port 8888.</small></a>
         <a class="link-card" href="/ps5upload"><span class="link-icon"><i class="fa-solid fa-upload"></i></span><strong>PS5Upload</strong><small>Integrated PS5Upload web UI through PKG Sender.</small></a>
       </div>
+      <div id="managerEmpty" class="empty" hidden>No matches. Try another name or filter.</div>
+</section>
+<section data-pane="settings" class="panel manageForm" hidden>
+<h2>Connection</h2>      <div class="field">
+        <label for="ps5Host">PS5 IP / host</label>
+        <input id="ps5Host" type="text" value="${escapedHost}" placeholder="192.168.1.110">
+      </div>      <p class="muted">Open web interfaces running directly on the PS5. The links update when you change the PS5 IP / host.</p>
+</section>
 
-      <div class="status" id="statusBox">Enter PS5 IP and open a link.</div>
-    </section>
-  </main>
+    </main>
+  </div>
+  <script src="/js/navigation.js?v=5"></script>
+  <script src="/js/interface.js?v=5"></script>
+  <script src="/js/manager.js?v=6"></script>
 
   <script>
     (function () {
@@ -7314,96 +6840,55 @@ function renderRetroManagerPage() {
   <title>Retro Manager - PKG Sender</title>
   <link rel="stylesheet" href="/css/fontawesome.min.css">
   <link rel="stylesheet" href="/css/solid.min.css">
-  <style>
-    ${renderPs5StandaloneNavCss()}
-
-    :root {
-      --bg: #07111f;
-      --panel: rgba(15, 23, 42, 0.86);
-      --panel-2: rgba(30, 41, 59, 0.64);
-      --border: rgba(255,255,255,0.14);
-      --text: #eef3ff;
-      --muted: #a9b8d4;
-      --green: #22c55e;
-      --red: #ef4444;
-    }
-
-    * { box-sizing: border-box; }
-
-    body {
-      margin: 0;
-      min-height: 100vh;
-      font-family: Inter, Segoe UI, Roboto, Arial, sans-serif;
-      color: var(--text);
-      background:
-        radial-gradient(circle at top left, rgba(139,92,246,.30), transparent 34rem),
-        radial-gradient(circle at bottom right, rgba(6,182,212,.18), transparent 38rem),
-        var(--bg);
-    }
-
-    .page { width: min(1360px, calc(100vw - 48px)); margin: 0 auto; padding: 18px 0 60px; }
-    .hero, .panel { border: 1px solid var(--border); background: var(--panel); border-radius: 26px; box-shadow: 0 24px 80px rgba(0,0,0,.32); backdrop-filter: blur(18px); }
-    .hero { padding: 28px; margin-bottom: 18px; }
-    .eyebrow { margin: 0 0 8px; color: #93c5fd; text-transform: uppercase; letter-spacing: .12em; font-size: .78rem; font-weight: 1000; }
-    h1, h2, h3, p { margin-top: 0; }
-    h1 { margin-bottom: 10px; font-size: clamp(2rem, 5vw, 4rem); line-height: .95; letter-spacing: -.07em; }
-    .muted { color: var(--muted); line-height: 1.55; }
-    .panel { padding: 20px; min-width: 0; }
-    .field { display: grid; gap: 7px; margin-bottom: 14px; }
-    label { color: var(--muted); font-size: .85rem; font-weight: 800; }
-    input[type="text"] { width: 100%; color: var(--text); background: rgba(2, 6, 23, .6); border: 1px solid var(--border); border-radius: 14px; padding: 12px 13px; outline: none; }
-    .btn { appearance: none; border: 0; cursor: pointer; border-radius: 14px; padding: 11px 14px; color: #fff; background: linear-gradient(135deg, #2563eb, #0ea5e9); font-weight: 950; display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; white-space: nowrap; }
-    .btn.red { background: linear-gradient(135deg, #dc2626, #ef4444); }
-    .btn.secondary { background: rgba(255,255,255,.10); border: 1px solid var(--border); }
-    .status { min-height: 44px; margin-top: 14px; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--border); background: rgba(255,255,255,.06); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-    .status.success { color: #bbf7d0; border-color: rgba(34,197,94,.35); }
-    .status.error { color: #fecaca; border-color: rgba(239,68,68,.40); }
-    .remote-list { display: grid; gap: 10px; margin-top: 14px; }
-    .remote-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--border); background: var(--panel-2); border-radius: 14px; color: var(--muted); overflow-wrap: anywhere; }
-    .remote-item strong { color: var(--text); overflow-wrap: anywhere; }
-    .system-pill { display: inline-flex; width: fit-content; padding: 5px 9px; margin-bottom: 6px; border-radius: 999px; color: #fff; background: linear-gradient(135deg, #8b5cf6, #06b6d4); font-weight: 950; font-size: .74rem; }
-    .remote-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-    .empty { padding: 22px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: 18px; }
-    @media (max-width: 900px) { .remote-item { grid-template-columns: 1fr; } .remote-actions { justify-content: flex-start; } }
-  </style>
+  <link rel="stylesheet" href="/css/desk.css?v=3">
+  <link rel="stylesheet" href="/css/shell.css?v=3">
+  <link rel="stylesheet" href="/css/interface.css?v=6">
 </head>
-<body>
-  <main class="page">
-    ${renderPs5NavBar('retro')}
+<body class="portal" data-theme="pkgsender">
+  <div class="workspace">
+    ${navigation('retro')}
+    <main class="page desk manager">
+      ${mobileBar}
 
-    <section class="hero">
-      <p class="eyebrow">RetroArch / ES-DE</p>
-      <h1>Retro manager</h1>
-      <p class="muted">
-        View and delete installed Retro / PS1 games from <strong>${escapedRoot}</strong>.
-        PS2 games stay under the PS5SX2 manager and upload to <strong>/data/PCSX2/games</strong>.
-      </p>
+    <section class="hero managerHero">
+      <div>
+        <p class="eyebrow"><i class="fa-solid fa-gamepad"></i> PlayStation 5</p>
+<h1>Retro & PS1</h1>
+        <button type="button" class="hostChip" data-view="settings"><i class="fa-solid fa-sliders"></i> <span id="hostLabel">Console settings</span></button>
+</div>
+
     </section>
-
-    <section class="panel">
-      <div class="field">
-        <label for="ps5Host">PS5 IP / host</label>
-        <input id="ps5Host" type="text" value="${escapeHtml(currentPS5ipadr || '')}" placeholder="192.168.1.110">
+    <div class="manageTabs" role="group" aria-label="Manager views">
+<button type="button" data-view="library" aria-pressed="true"><i class="fa-solid fa-layer-group"></i> Library <b id="libraryCount"></b></button>
+<button type="button" data-view="settings" aria-pressed="false"><i class="fa-solid fa-gear"></i> Settings</button>
+</div>
+      <div class="status" id="statusBox">Ready.</div><section data-pane="library" class="">
+      <div class="manageSearch">
+        <label><i class="fa-solid fa-magnifying-glass"></i><input id="managerQuery" type="search" aria-label="Search library" placeholder="Search retro games"></label>
+        <select id="managerFilter" aria-label="Filter library"><option value="">All formats</option></select>
+        <button class="btn secondary" id="refreshGamesBtn" type="button"><i class="fa-solid fa-rotate"></i> Refresh</button>
       </div>
-
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-        <div>
-          <p class="eyebrow">Remote games</p>
-          <h2 style="margin:0">Retro / PS1 games</h2>
-          <p class="muted" style="margin:6px 0 0">${escapedRoot}</p>
-        </div>
-        <button class="btn secondary" id="refreshGamesBtn" type="button">
-          <i class="fa-solid fa-rotate"></i>
-          Refresh games
-        </button>
-      </div>
-
-      <div class="status" id="statusBox">Ready.</div>
+      <p class="muted listHint" id="managerHint" role="status">Reading library…</p>
       <div class="remote-list" id="gameList">
         <div class="empty">Loading retro game list...</div>
       </div>
-    </section>
-  </main>
+      <div id="managerEmpty" class="empty" hidden>No matches. Try another name or filter.</div>
+</section>
+<section data-pane="settings" class="panel manageForm" hidden>
+<h2>RetroArch / ES-DE</h2>      <div class="field">
+        <label for="ps5Host">PS5 IP / host</label>
+        <input id="ps5Host" type="text" value="${escapeHtml(currentPS5ipadr || '')}" placeholder="192.168.1.110">
+      </div>      <p class="muted">
+        View and delete installed Retro / PS1 games from <strong>${escapedRoot}</strong>.
+        PS2 games stay under the PS5SX2 manager and upload to <strong>/data/PCSX2/games</strong>.
+      </p>
+</section>
+
+    </main>
+  </div>
+  <script src="/js/navigation.js?v=5"></script>
+  <script src="/js/interface.js?v=5"></script>
+  <script src="/js/manager.js?v=6"></script>
 
   <script>
     const statusBox = document.getElementById('statusBox');
@@ -7414,6 +6899,7 @@ function renderRetroManagerPage() {
     function setStatus(message, type) {
       statusBox.className = 'status ' + (type || '');
       statusBox.textContent = message || '';
+        window.logActivity(message, type);
     }
 
     function escapeText(value) {
@@ -7522,269 +7008,88 @@ function renderPs5PayloadPage() {
   <title>PS5 Payload Manager</title>
   <link rel="stylesheet" href="/css/fontawesome.min.css">
   <link rel="stylesheet" href="/css/solid.min.css">
-  <style>
-    ${renderPs5StandaloneNavCss()}
 
-    :root {
-      --bg: #07111f;
-      --panel: rgba(15, 23, 42, 0.86);
-      --panel-2: rgba(30, 41, 59, 0.64);
-      --border: rgba(255,255,255,0.14);
-      --text: #eef3ff;
-      --muted: #a9b8d4;
-      --blue: #3b82f6;
-      --green: #22c55e;
-      --red: #ef4444;
-      --yellow: #f59e0b;
-    }
-
-    * { box-sizing: border-box; }
-
-    body {
-      margin: 0;
-      min-height: 100vh;
-      font-family: Inter, Segoe UI, Roboto, Arial, sans-serif;
-      color: var(--text);
-      background:
-        radial-gradient(circle at top left, rgba(59,130,246,.32), transparent 34rem),
-        radial-gradient(circle at bottom right, rgba(34,197,94,.18), transparent 38rem),
-        var(--bg);
-    }
-
-    .page {
-      width: min(1360px, calc(100vw - 48px));
-      margin: 0 auto;
-      padding: 18px 0 60px;
-    }
-
-    .topbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      flex-wrap: wrap;
-      margin-bottom: 18px;
-    }
-
-    .back {
-      color: var(--text);
-      text-decoration: none;
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 10px 14px;
-      border: 1px solid var(--border);
-      background: rgba(255,255,255,.06);
-      border-radius: 999px;
-      font-weight: 800;
-    }
-
-    .hero,
-    .panel {
-      border: 1px solid var(--border);
-      background: var(--panel);
-      border-radius: 26px;
-      box-shadow: 0 24px 80px rgba(0,0,0,.32);
-      backdrop-filter: blur(18px);
-    }
-
-    .hero {
-      padding: 28px;
-      margin-bottom: 18px;
-    }
-
-    .eyebrow {
-      margin: 0 0 8px;
-      color: #93c5fd;
-      text-transform: uppercase;
-      letter-spacing: .12em;
-      font-size: .78rem;
-      font-weight: 1000;
-    }
-
-    h1, h2, h3, p { margin-top: 0; }
-
-    h1 {
-      margin-bottom: 10px;
-      font-size: clamp(2rem, 5vw, 4rem);
-      line-height: .95;
-      letter-spacing: -.07em;
-    }
-
-    .muted {
-      color: var(--muted);
-      line-height: 1.55;
-    }
-
-    .grid {
-      display: grid;
-      grid-template-columns: minmax(0, .95fr) minmax(0, 1.45fr);
-      gap: 18px;
-    }
-
-    .panel {
-      padding: 20px;
-      min-width: 0;
-    }
-
-    .field {
-      display: grid;
-      gap: 7px;
-      margin-bottom: 14px;
-    }
-
-    label {
-      color: var(--muted);
-      font-size: .85rem;
-      font-weight: 800;
-    }
-
-    input[type="text"],
-    input[type="number"],
-    input[type="file"] {
-      width: 100%;
-      color: var(--text);
-      background: rgba(2, 6, 23, .6);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 12px 13px;
-      outline: none;
-    }
-
-    .btn {
-      appearance: none;
-      border: 0;
-      cursor: pointer;
-      border-radius: 14px;
-      padding: 11px 14px;
-      color: #fff;
-      background: linear-gradient(135deg, #2563eb, #0ea5e9);
-      font-weight: 950;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      text-decoration: none;
-      white-space: nowrap;
-    }
-
-    .btn.secondary { background: rgba(255,255,255,.10); border: 1px solid var(--border); }
-    .btn.green { background: linear-gradient(135deg, #16a34a, #22c55e); }
-    .btn.red { background: linear-gradient(135deg, #dc2626, #ef4444); }
-    .btn:disabled { opacity: .55; cursor: not-allowed; }
-
-    .payload-list {
-      display: grid;
-      gap: 12px;
-    }
-
-    .payload-item {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 12px;
-      align-items: center;
-      padding: 14px;
-      border: 1px solid var(--border);
-      background: var(--panel-2);
-      border-radius: 18px;
-    }
-
-    .payload-name {
-      display: grid;
-      gap: 4px;
-      min-width: 0;
-    }
-
-    .payload-name strong {
-      overflow-wrap: anywhere;
-    }
-
-    .payload-actions {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-      justify-content: flex-end;
-    }
-
-    .status {
-      min-height: 44px;
-      margin-top: 14px;
-      padding: 12px 14px;
-      border-radius: 16px;
-      border: 1px solid var(--border);
-      background: rgba(255,255,255,.06);
-      color: var(--muted);
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
-
-    .status.success { color: #bbf7d0; border-color: rgba(34,197,94,.35); }
-    .status.error { color: #fecaca; border-color: rgba(239,68,68,.40); }
-
-    .empty {
-      padding: 22px;
-      text-align: center;
-      color: var(--muted);
-      border: 1px dashed var(--border);
-      border-radius: 18px;
-    }
-
-    .checkrow {
-      display: flex;
-      align-items: flex-start;
-      gap: 10px;
-      padding: 12px;
-      margin: 10px 0 14px;
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      background: rgba(255,255,255,.05);
-      color: var(--muted);
-      line-height: 1.45;
-    }
-
-    .checkrow input {
-      width: 18px;
-      height: 18px;
-      margin-top: 2px;
-    }
-
-    .help-box {
-      padding: 14px;
-      margin: 14px 0;
-      color: #dbeafe;
-      border: 1px solid rgba(125, 211, 252, 0.25);
-      border-radius: 16px;
-      background: rgba(14, 165, 233, 0.08);
-      line-height: 1.55;
-    }
-
-    @media (max-width: 880px) {
-      .grid { grid-template-columns: 1fr; }
-      .payload-item { grid-template-columns: 1fr; }
-      .payload-actions { justify-content: flex-start; }
-    }
-  </style>
+  <link rel="stylesheet" href="/css/desk.css?v=3">
+  <link rel="stylesheet" href="/css/shell.css?v=3">
+  <link rel="stylesheet" href="/css/interface.css?v=6">
 </head>
-<body>
-  <main class="page">
-${renderPs5NavBar('payloads')}
+<body class="portal" data-theme="pkgsender">
+  <div class="workspace">
+    ${navigation('payloads')}
+    <main class="page desk manager">
+      ${mobileBar}
 
-    <section class="hero">
-      <p class="eyebrow">PS5</p>
-      <h1>Payload / ELF manager</h1>
-      <p class="muted">
-        Upload, list, delete, download, and send PS5 payload files.
-        New uploads can also be copied into <strong>Payload Manager</strong> on port <strong>${ps5PayloadManagerPort}</strong>,
-        so they appear at <strong>http://${escapeHtml(currentPS5ipadr || 'PS5-IP')}:${ps5PayloadManagerPort}/</strong>.
-      </p>
+    <section class="hero managerHero">
+      <div>
+        <p class="eyebrow"><i class="fa-solid fa-gamepad"></i> PlayStation 5</p>
+        <h1>Payloads &amp; ELF</h1>
+        <button type="button" class="hostChip" data-view="settings"><i class="fa-solid fa-sliders"></i> <span id="hostLabel">Console settings</span></button>
+      </div>
+      <button type="button" class="btn green" data-view="upload"><i class="fa-solid fa-plus"></i> Add payload</button>
     </section>
+    <div class="manageTabs" role="group" aria-label="Manager views">
+      <button data-view="library" aria-pressed="true"><i class="fa-solid fa-layer-group"></i> Library <b id="libraryCount">…</b></button>
+      <button data-view="upload"><i class="fa-solid fa-cloud-arrow-up"></i> Upload</button>
+      <button data-view="sync"><i class="fa-solid fa-arrows-rotate"></i> Import from PS5</button>
+      <button data-view="updates"><i class="fa-solid fa-code-branch"></i> Updates</button>
+      <button data-view="settings" title="Settings" aria-label="Settings"><i class="fa-solid fa-gear"></i> Settings</button>
+    </div>
+    <div id="statusBox" hidden></div>
+    <section data-pane="library">
+      <div class="manageSearch">
+        <label><i class="fa-solid fa-magnifying-glass"></i><input id="managerQuery" type="search" aria-label="Search library" placeholder="Search saved files"></label>
+        <select id="managerFilter" aria-label="Filter library">
+          <option value="">All types</option><option value="elf">ELF</option><option value="bin">BIN</option><option value="payload">Payload</option>
+        </select>
+        <button class="btn secondary" id="refreshBtn" type="button"><i class="fa-solid fa-rotate"></i> Refresh</button>
+      </div>
+      <p class="muted listHint" id="managerHint" role="status">Reading library…</p>
+      <div class="managerList" id="payloadList"></div>
+      <div id="managerEmpty" class="empty" hidden>No matches. Try another name or filter.</div>
+    </section>
+    <section class="panel manageForm" data-pane="upload" hidden>
+      <h2>Add a payload</h2>
+      <p class="muted">Choose an ELF, BIN or PAYLOAD file to save to the library.</p>
+              <div class="field">
+          <label for="payloadFile">Payload file</label>
+          <input id="payloadFile" type="file" accept=".elf,.bin,.payload">
+        </div>
+        <label class="checkrow" for="syncPayloadManager">
+          <input id="syncPayloadManager" type="checkbox" ${ps5PayloadManagerAutoSync ? 'checked' : ''}>
+          <span>
+            Sync new uploads to Payload Manager ${ps5PayloadManagerPort} automatically.
+            You can also sync any saved payload with the <strong>Sync to PS5</strong> button.
+          </span>
+        </label>
+        <button class="btn green" id="uploadBtn" type="button">
+          <i class="fa-solid fa-upload"></i>
+          Upload payload
+        </button>
+    </section>
+    <section class="panel manageForm" data-pane="sync" hidden>
+      <h2>Import from PS5</h2>
+              <div class="help-box">
+          <strong>Reverse sync:</strong> copy newer payload files from
+          <strong>${escapeHtml(ps5PayloadManagerRemoteDir)}</strong> on the PS5 back into this server's payload folder.
+        </div>
 
-    <section class="grid">
-      <article class="panel">
-        <p class="eyebrow">Target</p>
-        <h2>Send settings</h2>
+        <label class="checkrow" for="overwriteFromPs5">
+          <input id="overwriteFromPs5" type="checkbox">
+          <span>
+            Overwrite local server payloads if the same filename already exists.
+            Leave unchecked to only import missing files.
+          </span>
+        </label>
 
-        <div class="field">
+        <button class="btn secondary" id="syncFromPs5Btn" type="button">
+          <i class="fa-solid fa-download"></i>
+          Sync from PS5 to server
+        </button>
+    </section>
+    <section class="panel manageForm" data-pane="settings" hidden>
+      <h2>Connection settings</h2>
+      <p class="muted">These values apply to actions on this page.</p>
+              <div class="field">
           <label for="ps5Host">PS5 IP / host</label>
           <input id="ps5Host" type="text" value="${escapeHtml(currentPS5ipadr || '')}" placeholder="192.168.1.110">
         </div>
@@ -7812,65 +7117,8 @@ ${renderPs5NavBar('payloads')}
           this page can also copy it to <strong>${escapeHtml(ps5PayloadManagerRemoteDir)}/&lt;payload&gt;/</strong>
           using PS5Upload filesystem access.
         </div>
-
-        <label class="checkrow" for="syncPayloadManager">
-          <input id="syncPayloadManager" type="checkbox" ${ps5PayloadManagerAutoSync ? 'checked' : ''}>
-          <span>
-            Sync new uploads to Payload Manager ${ps5PayloadManagerPort} automatically.
-            You can also sync any saved payload with the <strong>Sync to PS5</strong> button.
-          </span>
-        </label>
-
-        <div class="help-box">
-          <strong>Reverse sync:</strong> copy newer payload files from
-          <strong>${escapeHtml(ps5PayloadManagerRemoteDir)}</strong> on the PS5 back into this server's payload folder.
-        </div>
-
-        <label class="checkrow" for="overwriteFromPs5">
-          <input id="overwriteFromPs5" type="checkbox">
-          <span>
-            Overwrite local server payloads if the same filename already exists.
-            Leave unchecked to only import missing files.
-          </span>
-        </label>
-
-        <button class="btn secondary" id="syncFromPs5Btn" type="button">
-          <i class="fa-solid fa-download"></i>
-          Sync from PS5 to server
-        </button>
-
-        <hr style="border:0;border-top:1px solid rgba(255,255,255,.12);margin:18px 0">
-
-        <p class="eyebrow">Upload</p>
-        <h2>Add payload</h2>
-
-        <div class="field">
-          <label for="payloadFile">Payload file</label>
-          <input id="payloadFile" type="file" accept=".elf,.bin,.payload">
-        </div>
-
-        <button class="btn green" id="uploadBtn" type="button">
-          <i class="fa-solid fa-upload"></i>
-          Upload payload
-        </button>
-
-        <div class="status" id="statusBox">Ready.</div>
-      </article>
-
-      <article class="panel">
-        <div class="topbar" style="margin-bottom:12px">
-          <div>
-            <p class="eyebrow">Library</p>
-            <h2 style="margin:0">Saved payloads</h2>
-          </div>
-          <button class="btn secondary" id="refreshBtn" type="button">
-            <i class="fa-solid fa-rotate"></i>
-            Refresh
-          </button>
-        </div>
-
-        <div class="payload-list" id="payloadList"></div>
-        <hr style="border:0;border-top:1px solid rgba(255,255,255,.12);margin:24px 0 18px">
+    </section>
+    <section class="panel manageForm" data-pane="updates" hidden>
         <div class="topbar" style="margin-bottom:10px">
           <div>
             <p class="eyebrow">Version tracking</p>
@@ -7889,9 +7137,13 @@ ${renderPs5NavBar('payloads')}
           <span class="muted" id="ps5EngineUpdateStatus" style="font-size:.85rem">Checking updater...</span>
         </div>
         <div class="payload-list" id="payloadUpdateList"></div>
-      </article>
     </section>
-  </main>
+    </main>
+  </div>
+  <script src="/js/navigation.js?v=5"></script>
+  <script src="/js/interface.js?v=5"></script>
+  <script src="/js/manager.js?v=6"></script>
+
 
   <script>
     const listEl = document.getElementById('payloadList');
@@ -7955,6 +7207,7 @@ ${renderPs5NavBar('payloads')}
 
     function setUpdateStatus(message, bad) {
       payloadUpdateStatus.textContent = message;
+      window.logActivity(message, bad ? 'error' : 'info');
       payloadUpdateStatus.className = 'status' + (bad ? ' error' : '');
     }
 
@@ -8153,6 +7406,7 @@ ${renderPs5NavBar('payloads')}
     function setStatus(message, type) {
       statusBox.className = 'status ' + (type || '');
       statusBox.textContent = message || '';
+        window.logActivity(message, type);
     }
 
     function escapeText(value) {
@@ -8202,6 +7456,7 @@ ${renderPs5NavBar('payloads')}
       payloads.forEach(function (payload) {
         var item = document.createElement('div');
         item.className = 'payload-item';
+        item.dataset.tags = payload.name.split('.').pop().toLowerCase();
 
         item.innerHTML =
           '<div class="payload-name">' +
@@ -8236,7 +7491,7 @@ ${renderPs5NavBar('payloads')}
       return requestJson('/api/ps5/payloads')
         .then(function (data) {
           renderPayloads(data.payloads || []);
-          setStatus('Ready.');
+          setStatus((data.payloads || []).length + ' saved files loaded.', 'success');
         })
         .catch(function (error) {
           setStatus(error.message, 'error');
@@ -8400,279 +7655,6 @@ ${renderPs5NavBar('payloads')}
 }
 
 
-function renderConsoleSelectPage() {
-  const ps5RelapseAvailable = fs.existsSync(ps5RelapseDir);
-
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PKG Sender</title>
-  <link rel="stylesheet" href="/css/fontawesome.min.css">
-  <link rel="stylesheet" href="/css/solid.min.css">
-  <style>
-    :root {
-      --bg: #07111f;
-      --panel: rgba(15, 23, 42, 0.86);
-      --border: rgba(255,255,255,0.14);
-      --text: #eef3ff;
-      --muted: #a9b8d4;
-      --blue: #3b82f6;
-      --cyan: #06b6d4;
-      --green: #22c55e;
-      --shadow: 0 30px 100px rgba(0,0,0,.45);
-    }
-
-    * { box-sizing: border-box; }
-
-    body {
-      min-height: 100vh;
-      margin: 0;
-      color: var(--text);
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background:
-        radial-gradient(circle at 16% 12%, rgba(59,130,246,.28), transparent 34rem),
-        radial-gradient(circle at 84% 16%, rgba(34,197,94,.18), transparent 32rem),
-        linear-gradient(135deg, #050914, var(--bg));
-    }
-
-    main {
-      min-height: 100vh;
-      width: min(1180px, calc(100% - 32px));
-      margin: 0 auto;
-      display: grid;
-      place-items: center;
-      padding: 32px 0;
-    }
-
-    .landing-wrap {
-      width: 100%;
-    }
-
-    .landing-hero {
-      margin-bottom: 22px;
-      text-align: center;
-    }
-
-    .eyebrow {
-      margin: 0 0 12px;
-      color: #7dd3fc;
-      font-size: .78rem;
-      font-weight: 950;
-      letter-spacing: .18em;
-      text-transform: uppercase;
-    }
-
-    h1 {
-      margin: 0 0 14px;
-      font-size: clamp(3.4rem, 9vw, 7.6rem);
-      line-height: .9;
-      letter-spacing: -.07em;
-      text-shadow: 0 16px 58px rgba(0,0,0,.48);
-    }
-
-    .landing-hero p {
-      max-width: 760px;
-      margin: 0 auto;
-      color: var(--muted);
-      font-size: clamp(1rem, 1.7vw, 1.25rem);
-      line-height: 1.6;
-    }
-
-    .console-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 22px;
-      margin-top: 32px;
-    }
-
-    .console-button {
-      position: relative;
-      min-height: 330px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      overflow: hidden;
-      padding: 28px;
-      color: var(--text);
-      text-decoration: none;
-      border: 1px solid var(--border);
-      border-radius: 30px;
-      background: var(--panel);
-      box-shadow: var(--shadow);
-      transition: transform .18s ease, border-color .18s ease, background .18s ease;
-      isolation: isolate;
-    }
-
-    .console-button::before {
-      content: "";
-      position: absolute;
-      inset: -40%;
-      z-index: -1;
-      opacity: .72;
-      background:
-        radial-gradient(circle at 20% 22%, rgba(59,130,246,.42), transparent 35%),
-        radial-gradient(circle at 80% 78%, rgba(14,165,233,.28), transparent 36%);
-      transition: transform .25s ease, opacity .18s ease;
-    }
-
-    .console-button.ps5::before {
-      background:
-        radial-gradient(circle at 20% 22%, rgba(34,197,94,.34), transparent 35%),
-        radial-gradient(circle at 80% 78%, rgba(6,182,212,.28), transparent 36%);
-    }
-
-    .console-button:hover {
-      transform: translateY(-5px);
-      border-color: rgba(125,211,252,.42);
-      background: rgba(15, 23, 42, .94);
-    }
-
-    .console-button:hover::before {
-      opacity: 1;
-      transform: scale(1.05);
-    }
-
-    .console-logo {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: min(100%, 380px);
-      min-height: 130px;
-      color: #fff;
-      font-size: clamp(5rem, 14vw, 8.6rem);
-      font-weight: 1000;
-      letter-spacing: -.12em;
-      line-height: .85;
-      text-shadow: 0 18px 58px rgba(0,0,0,.54);
-    }
-
-    .console-logo span {
-      letter-spacing: -.04em;
-    }
-
-    .console-title {
-      margin-top: 20px;
-    }
-
-    .console-title h2 {
-      margin: 0 0 10px;
-      font-size: clamp(1.8rem, 4vw, 2.8rem);
-      line-height: 1;
-    }
-
-    .console-title p {
-      margin: 0;
-      color: var(--muted);
-      font-size: 1rem;
-      line-height: 1.55;
-    }
-
-    .console-meta {
-      display: flex;
-      gap: 10px;
-      flex-wrap: wrap;
-      margin-top: 20px;
-    }
-
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 8px 12px;
-      color: #e0f2fe;
-      background: rgba(255,255,255,.08);
-      border: 1px solid rgba(255,255,255,.14);
-      border-radius: 999px;
-      font-size: .86rem;
-      font-weight: 850;
-    }
-
-    .landing-footer {
-      margin-top: 20px;
-      display: flex;
-      justify-content: center;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-
-    .small-link {
-      color: #bae6fd;
-      text-decoration: none;
-      font-weight: 800;
-    }
-
-    .small-link:hover { text-decoration: underline; }
-
-    @media (max-width: 820px) {
-      .console-grid {
-        grid-template-columns: 1fr;
-      }
-
-      .console-button {
-        min-height: 260px;
-      }
-    }
-  </style>
-</head>
-<body>
-  <main>
-    <section class="landing-wrap">
-      <div class="landing-hero">
-        <p class="eyebrow">PKG Sender</p>
-        <h1>Choose console</h1>
-        <p>Select the console you want to manage. PS4 shows only PS4Games. PS5 shows PS4Games plus PS5Games and sends install URLs through etaHEN Direct PKG Installer.</p>
-      </div>
-
-      <div class="console-grid">
-        <a class="console-button ps4" href="/ps4" aria-label="Open PS4 package library">
-          <div>
-            <div class="console-logo">PS<span>4</span></div>
-            <div class="console-title">
-              <h2>PS4 library</h2>
-              <p>Browse your packages and send install requests to your PS4.</p>
-            </div>
-          </div>
-          <div class="console-meta">
-            <span class="pill"><i class="fa-solid fa-cloud-arrow-down"></i> Port 12800</span>
-            <span class="pill">Package installer</span>
-          </div>
-        </a>
-
-        <a class="console-button ps5" href="/ps5" aria-label="Open PS5 package library">
-          <div>
-            <div class="console-logo">PS<span>5</span></div>
-            <div class="console-title">
-              <h2>PS5 library</h2>
-              <p>Browse PS4-compatible packages and native PS5 packages, then send install URLs with etaHEN DPI.</p>
-            </div>
-          </div>
-          <div class="console-meta">
-            <span class="pill"><i class="fa-solid fa-bolt"></i> Relapse ${ps5RelapseAvailable ? 'ready' : 'missing'}</span>
-            <span class="pill">DPI ${ps5DpiPort}</span>
-          </div>
-        </a>
-      </div>
-
-      <div class="landing-footer">
-        <a class="small-link" href="/ps5/tools">PS5 Relapse tools</a>
-        <span style="color:rgba(255,255,255,.24)">•</span>
-        <a class="small-link" href="/ps5/relapse/">Open Relapse host</a>
-        <span style="color:rgba(255,255,255,.24)">•</span>
-        <a class="small-link" href="/ps5/payloads">PS5 Payload / ELF manager</a>
-        <span style="color:rgba(255,255,255,.24)">•</span>
-        <a class="small-link" href="/ps5/links">PS5 links</a>
-        <span style="color:rgba(255,255,255,.24)">•</span>
-        <a class="small-link" href="/ps5/homebrew">PS5 Homebrew apps</a>
-      </div>
-    </section>
-  </main>
-</body>
-</html>`;
-}
-
-
 function renderPs5SupportPage() {
   const escapedHost = escapeHtml(currentPS5ipadr || '');
   const relapseAvailable = fs.existsSync(ps5RelapseDir);
@@ -8686,270 +7668,31 @@ function renderPs5SupportPage() {
   <title>PS5 Tools - PKG Sender</title>
   <link rel="stylesheet" href="/css/fontawesome.min.css">
   <link rel="stylesheet" href="/css/solid.min.css">
-  <style>
-    ${renderPs5StandaloneNavCss()}
-
-    :root {
-      --bg: #07111f;
-      --panel: rgba(15, 23, 42, 0.86);
-      --panel-2: rgba(30, 41, 59, 0.64);
-      --border: rgba(255,255,255,0.14);
-      --text: #eef3ff;
-      --muted: #a9b8d4;
-      --blue: #3b82f6;
-      --green: #22c55e;
-      --red: #ef4444;
-      --yellow: #f59e0b;
-    }
-
-    * { box-sizing: border-box; }
-
-    body {
-      margin: 0;
-      min-height: 100vh;
-      font-family: Inter, Segoe UI, Roboto, Arial, sans-serif;
-      color: var(--text);
-      background:
-        radial-gradient(circle at top left, rgba(59,130,246,.32), transparent 34rem),
-        radial-gradient(circle at bottom right, rgba(34,197,94,.18), transparent 38rem),
-        var(--bg);
-    }
-
-    .page {
-      width: min(1360px, calc(100vw - 48px));
-      margin: 0 auto;
-      padding: 18px 0 60px;
-    }
-
-    .topbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      flex-wrap: wrap;
-      margin-bottom: 18px;
-    }
-
-    .nav-actions {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-
-    .back,
-    .nav-pill {
-      color: var(--text);
-      text-decoration: none;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      min-height: 42px;
-      padding: 10px 14px;
-      border: 1px solid var(--border);
-      background: rgba(255,255,255,.06);
-      border-radius: 999px;
-      font-weight: 900;
-      white-space: nowrap;
-    }
-
-    .nav-pill.active {
-      background: linear-gradient(135deg, #2563eb, #0ea5e9);
-      border-color: rgba(125, 211, 252, .5);
-    }
-
-    .hero,
-    .panel {
-      border: 1px solid var(--border);
-      background: var(--panel);
-      border-radius: 26px;
-      box-shadow: 0 24px 80px rgba(0,0,0,.32);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
-    }
-
-    .hero {
-      padding: 28px;
-      margin-bottom: 18px;
-    }
-
-    .eyebrow {
-      margin: 0 0 8px;
-      color: #93c5fd;
-      text-transform: uppercase;
-      letter-spacing: .12em;
-      font-size: .78rem;
-      font-weight: 1000;
-    }
-
-    h1, h2, h3, p { margin-top: 0; }
-
-    h1 {
-      margin-bottom: 10px;
-      font-size: clamp(2rem, 5vw, 4rem);
-      line-height: .95;
-      letter-spacing: -.07em;
-    }
-
-    h2 { margin-bottom: 14px; }
-
-    .muted,
-    p {
-      color: var(--muted);
-      line-height: 1.55;
-    }
-
-    .tools-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 18px;
-      align-items: stretch;
-    }
-
-    .panel {
-      padding: 20px;
-      min-width: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-
-    .panel.equal-panel { min-height: 100%; }
-
-    .field {
-      display: grid;
-      gap: 7px;
-      margin-bottom: 10px;
-    }
-
-    label,
-    .label {
-      color: var(--muted);
-      font-size: .85rem;
-      font-weight: 850;
-    }
-
-    input[type="text"],
-    input[type="number"],
-    input[type="file"],
-    input:not([type]) {
-      width: 100%;
-      min-height: 46px;
-      color: var(--text);
-      background: rgba(2, 6, 23, .6);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 12px 13px;
-      outline: none;
-    }
-
-    input:focus {
-      border-color: rgba(125, 211, 252, .75);
-      box-shadow: 0 0 0 4px rgba(59, 130, 246, .16);
-    }
-
-    .btn,
-    button,
-    a.button {
-      appearance: none;
-      border: 0;
-      cursor: pointer;
-      border-radius: 14px;
-      min-height: 44px;
-      padding: 11px 14px;
-      color: #fff;
-      background: linear-gradient(135deg, #2563eb, #0ea5e9);
-      font-weight: 950;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      text-decoration: none;
-      white-space: nowrap;
-    }
-
-    .btn.secondary,
-    button.secondary,
-    a.secondary {
-      background: rgba(255,255,255,.10);
-      border: 1px solid var(--border);
-    }
-
-    .btn.green,
-    button.green {
-      background: linear-gradient(135deg, #16a34a, #22c55e);
-    }
-
-    .btn:disabled,
-    button:disabled {
-      opacity: .55;
-      cursor: not-allowed;
-    }
-
-    .button-row {
-      display: flex;
-      gap: 10px;
-      flex-wrap: wrap;
-      align-items: center;
-      margin-top: auto;
-    }
-
-    .status {
-      min-height: 44px;
-      margin-top: 2px;
-      padding: 12px 14px;
-      border-radius: 16px;
-      border: 1px solid var(--border);
-      background: rgba(255,255,255,.06);
-      color: #7dd3fc;
-      font-weight: 800;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
-
-    .status.empty {
-      color: var(--muted);
-      font-weight: 700;
-    }
-
-    code {
-      color: #93c5fd;
-      overflow-wrap: anywhere;
-    }
-
-    .path-box {
-      padding: 12px 14px;
-      border-radius: 16px;
-      background: rgba(2, 6, 23, .55);
-      border: 1px solid var(--border);
-      color: var(--muted);
-      overflow-wrap: anywhere;
-    }
-
-    @media (max-width: 900px) {
-      .tools-grid { grid-template-columns: 1fr; }
-      .topbar { align-items: stretch; flex-direction: column; }
-      .nav-actions { align-items: stretch; }
-      .back, .nav-pill, .button-row .btn, .button-row button, .button-row a.button { width: 100%; }
-    }
-  </style>
+  <link rel="stylesheet" href="/css/desk.css?v=3">
+  <link rel="stylesheet" href="/css/shell.css?v=3">
+  <link rel="stylesheet" href="/css/interface.css?v=6">
 </head>
-<body>
-  <main class="page">
-${renderPs5NavBar('tools')}
+<body class="portal" data-theme="pkgsender">
+  <div class="workspace">
+    ${navigation('tools')}
+    <main class="page desk manager">
+      ${mobileBar}
 
-    <section class="hero">
-      <p class="eyebrow">PS5</p>
-      <h1>Relapse / etaHEN tools</h1>
-      <p class="muted">
-        Host the Relapse page locally, save the PS5 target IP, send a one-off ELF/BIN payload,
-        and send direct PKG URLs to etaHEN Direct PKG Installer.
-      </p>
+    <section class="hero managerHero">
+      <div>
+        <p class="eyebrow"><i class="fa-solid fa-gamepad"></i> PlayStation 5</p>
+<h1>Console tools</h1>
+        <button type="button" class="hostChip" data-view="settings"><i class="fa-solid fa-sliders"></i> <span id="hostLabel">Console settings</span></button>
+</div>
+
     </section>
-
-    <section class="tools-grid">
-      <article class="panel equal-panel">
+    <div class="manageTabs" role="group" aria-label="Manager views">
+<button type="button" data-view="settings" aria-pressed="true"><i class="fa-solid fa-gear"></i> Connection</button>
+<button type="button" data-view="host" aria-pressed="false"><i class="fa-solid fa-globe"></i> Relapse</button>
+<button type="button" data-view="payload" aria-pressed="false"><i class="fa-solid fa-file"></i> ELF / BIN</button>
+<button type="button" data-view="packages" aria-pressed="false"><i class="fa-solid fa-box"></i> Direct PKG</button>
+</div>
+<section data-pane="settings" class="panel manageForm">
         <p class="eyebrow">Target</p>
         <h2>PS5 connection</h2>
 
@@ -8959,16 +7702,15 @@ ${renderPs5NavBar('tools')}
         </div>
 
         <div class="button-row">
-          <button id="saveHost" type="button"><i class="fa-solid fa-floppy-disk"></i> Save PS5 IP</button>
-          <a id="etaHenWeb" class="button secondary" href="${etaHenWebUrl}" target="_blank" rel="noopener">
+          <button class="btn green" id="saveHost" type="button"><i class="fa-solid fa-floppy-disk"></i> Save PS5 IP</button>
+          <a id="etaHenWeb" class="btn secondary" href="${etaHenWebUrl}" target="_blank" rel="noopener">
             <i class="fa-solid fa-up-right-from-square"></i> Open etaHEN WebUI
           </a>
         </div>
 
         <div id="hostStatus" class="status empty">Ready.</div>
-      </article>
-
-      <article class="panel equal-panel">
+</section>
+<section data-pane="host" class="panel manageForm" hidden>
         <p class="eyebrow">Relapse</p>
         <h2>Local Relapse host</h2>
         <p class="muted">Open this on the PS5 browser when you need to run the exploit / loader page.</p>
@@ -8978,13 +7720,12 @@ ${renderPs5NavBar('tools')}
           ${relapseAvailable ? '✅ found' : '⚠️ not found yet'}
         </div>
         <div class="button-row">
-          <a class="button" href="/ps5/relapse/" target="_blank" rel="noopener">
+          <a class="btn green" href="/ps5/relapse/" target="_blank" rel="noopener">
             <i class="fa-solid fa-globe"></i> Open Relapse host
           </a>
         </div>
-      </article>
-
-      <article class="panel equal-panel">
+</section>
+<section data-pane="payload" class="panel manageForm" hidden>
         <p class="eyebrow">Payload</p>
         <h2>Send one-off ELF/BIN</h2>
         <p class="muted">Run Relapse on the PS5 first. After the ELF loader is listening, send a payload to port ${ps5ElfPort}.</p>
@@ -8995,14 +7736,13 @@ ${renderPs5NavBar('tools')}
         </div>
 
         <div class="button-row">
-          <button id="sendElf" class="green" type="button"><i class="fa-solid fa-paper-plane"></i> Send payload</button>
-          <a class="button secondary" href="/ps5/payloads"><i class="fa-solid fa-folder-open"></i> Payload manager</a>
+          <button class="btn green" id="sendElf" type="button"><i class="fa-solid fa-paper-plane"></i> Send payload</button>
+          <a class="btn secondary" href="/ps5/payloads"><i class="fa-solid fa-folder-open"></i> Payload manager</a>
         </div>
 
         <div id="elfStatus" class="status empty">Ready.</div>
-      </article>
-
-      <article class="panel equal-panel">
+</section>
+<section data-pane="packages" class="panel manageForm" hidden>
         <p class="eyebrow">etaHEN</p>
         <h2>Direct PKG Installer</h2>
         <p class="muted">Send any HTTP/HTTPS PKG URL to etaHEN on port ${ps5DpiPort}.</p>
@@ -9013,13 +7753,17 @@ ${renderPs5NavBar('tools')}
         </div>
 
         <div class="button-row">
-          <button id="sendPkgUrl" type="button"><i class="fa-solid fa-download"></i> Send install URL</button>
+          <button class="btn green" id="sendPkgUrl" type="button"><i class="fa-solid fa-download"></i> Send install URL</button>
         </div>
 
         <div id="pkgStatus" class="status empty">Ready.</div>
-      </article>
-    </section>
-  </main>
+</section>
+
+    </main>
+  </div>
+  <script src="/js/navigation.js?v=5"></script>
+  <script src="/js/interface.js?v=5"></script>
+  <script src="/js/manager.js?v=6"></script>
 
   <script>
     const qs = (id) => document.getElementById(id);
@@ -9028,6 +7772,7 @@ ${renderPs5NavBar('tools')}
 
     function setStatus(element, message, isError) {
       element.textContent = message || '';
+      window.logActivity(message, isError ? 'error' : 'info');
       element.classList.toggle('empty', !message || message === 'Ready.');
       element.style.color = isError ? '#fecaca' : '#7dd3fc';
     }
@@ -9115,17 +7860,18 @@ function getMissingCovers(dirs, platformFilter = 'all') {
   const addedFolderThumbs = new Set();
   const addedImageTargets = new Set();
   const selected = String(platformFilter || 'all').toLowerCase();
-  const allowed = new Set(['all', 'ps1', 'ps2', 'ps4', 'ps5', 'switch', 'retro']);
+  const allowed = new Set(['verified', 'all', 'ps1', 'ps2', 'ps4', 'ps5', 'switch', 'retro']);
   if (!allowed.has(selected)) throw new Error(`Invalid cover platform: ${selected}`);
 
   dirs.forEach((dir) => {
-    const pkgs = dir.pkgs.filter((pkg) => selected === 'all' || getCoverPlatform(pkg) === selected);
+    const pkgs = dir.pkgs.filter(pkg => selected === 'verified' ? pkg.artworkId : selected === 'all' || getCoverPlatform(pkg) === selected);
     if (!pkgs.length) return;
     const firstPkg = pkgs[0];
 
-    if (!imageExistsWithLegacyAlias(thumbnailImagesPath, dir.folderThumbname) && !addedFolderThumbs.has(dir.root)) {
+    if (!dir.hasPick && firstPkg === dir.pkgs[0] && !imageExistsWithLegacyAlias(thumbnailImagesPath, dir.folderThumbname) && !addedFolderThumbs.has(dir.root)) {
       missing.push({
         type: 'thumbnail',
+        artworkId: firstPkg.artworkId,
         platform: getCoverPlatform(firstPkg),
         retroSystem: firstPkg.retroSystem || '',
         root: dir.root,
@@ -9141,10 +7887,11 @@ function getMissingCovers(dirs, platformFilter = 'all') {
     }
 
     pkgs.forEach((pkg) => {
-      if (!imageExistsWithLegacyAlias(coverImagesPath, pkg.imgname) && !addedImageTargets.has(pkg.imgname.toLowerCase())) {
+      if (!pkg.hasPick && !imageExistsWithLegacyAlias(coverImagesPath, pkg.imgname) && !addedImageTargets.has(pkg.imgname.toLowerCase())) {
         addedImageTargets.add(pkg.imgname.toLowerCase());
         missing.push({
           type: 'image',
+          artworkId: pkg.artworkId,
           platform: getCoverPlatform(pkg),
           retroSystem: pkg.retroSystem || '',
           root: dir.root,
@@ -9446,6 +8193,30 @@ function getCoverIndexCandidateScore(wanted, candidate) {
   return score * 100 - 5;
 }
 
+// Use only the box-art tree, not the larger mixed screenshot and title-art tree.
+async function githubBoxArt(systemName) {
+  const repository = systemName.replace(/ /g, '_');
+  if (!/^[a-zA-Z0-9._-]+$/.test(repository)) return [];
+  const base = 'https://api.github.com/repos/libretro-thumbnails/' + repository + '/git/trees/';
+  const tree = async ref => {
+    const response = await fetch(base + ref, {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PKG-Sender' },
+      signal: AbortSignal.timeout(coverLibretroTimeoutMs)
+    });
+    if (!response.ok) throw Error('Box-art index unavailable');
+    return (await response.json()).tree;
+  };
+  const folder = (await tree('master')).find(x => x.type === 'tree' && x.path === 'Named_Boxarts');
+  if (!folder || !/^[0-9a-f]{40}$/.test(folder.sha)) return [];
+  const entries = await tree(folder.sha);
+  return entries.filter(x => x.type === 'blob' && /\.png$/i.test(x.path)).map(x => ({
+    filename: x.path.slice(0, -4),
+    key: canonicalCoverTitle(x.path.slice(0, -4)),
+    url: 'https://raw.githubusercontent.com/libretro-thumbnails/' + repository +
+         '/master/Named_Boxarts/' + encodeURIComponent(x.path)
+  }));
+}
+
 async function loadLibretroCoverIndex(systemName) {
   if (!coverLibretroEnabled || !systemName) return [];
   const cached = coverLibretroIndexCache.get(systemName);
@@ -9492,7 +8263,7 @@ async function loadLibretroCoverIndex(systemName) {
       } catch (_) { /* Ignore invalid catalog rows. */ }
     }
     return entries;
-  })();
+  })().catch(() => []).then(entries => entries.length ? entries : githubBoxArt(systemName));
   coverLibretroIndexCache.set(systemName, { time: Date.now(), promise });
   try {
     return await promise;
@@ -9556,6 +8327,10 @@ async function findCoverUrlFromSteamGridDB(item) {
 }
 
 async function findCoverUrlForPlatform(titleId, coverMap, item) {
+  if (item.artworkId) {
+    const entry = artwork[item.artworkId];
+    return { url: entry.url, source: 'PlayStation Store concept ' + entry.concept };
+  }
   const platform = String(item.platform || 'ps4').toLowerCase();
   const reasons = [];
   const trySource = async (callback) => {
@@ -9591,10 +8366,14 @@ async function findCoverUrlForPlatform(titleId, coverMap, item) {
     return grid || { url: null, reason: reasons.join('; ') };
   }
   if (platform === 'ps5') {
+    if (isPpsaTitleId(titleId)) {
+      const exact = await trySource(() => findCoverUrlFromPlayStationStore(titleId));
+      if (exact) return exact;
+    }
     const grid = await trySource(() => findCoverUrlFromSteamGridDB(item));
     if (grid) return grid;
-    const legacy = await trySource(() => findCoverUrl(titleId, coverMap, item));
-    return legacy || { url: null, reason: reasons.join('; ') };
+    const named = item.searchTitle && await trySource(() => findCoverUrlByStoreSearch(item.searchTitle));
+    return named || { url: null, reason: reasons.join('; ') || 'No verified title match' };
   }
   return { url: null, reason: `Unknown platform ${platform}` };
 }
@@ -9718,10 +8497,10 @@ async function findCoverUrl(titleId, coverMap, item = {}) {
 }
 
 
-async function findCoverUrlFromPlayStationStore(titleId) {
+async function findCoverUrlFromPlayStationStore(titleId, regions = coverStoreRegions, timeout = coverFetchTimeoutMs) {
   const errors = [];
 
-  for (const region of coverStoreRegions) {
+  for (const region of regions) {
     const [country, language] = region.split('/');
     if (!country || !language) continue;
 
@@ -9733,7 +8512,7 @@ async function findCoverUrlFromPlayStationStore(titleId) {
           Accept: 'application/json',
           'User-Agent': 'ps4-pkg-sender'
         }
-      });
+      }, timeout);
 
       if (!response.ok) {
         errors.push(`${country}/${language}: HTTP ${response.status}`);
@@ -9741,7 +8520,7 @@ async function findCoverUrlFromPlayStationStore(titleId) {
       }
 
       const data = await response.json();
-      const imageUrl = findImageUrlInObject(data);
+      const imageUrl = storeArtwork(data, { id: titleId });
 
       if (imageUrl) {
         return {
@@ -9785,7 +8564,7 @@ async function findCoverUrlFromContentId(contentId) {
       }
 
       const data = await response.json();
-      const imageUrl = findImageUrlInObject(data);
+      const imageUrl = storeArtwork(data, { id: contentId });
 
       if (imageUrl) {
         return {
@@ -10008,7 +8787,7 @@ async function findCoverUrlFromSerialStationSearch(searchTitle) {
     }
 
     const html = await response.text();
-    const links = extractSerialStationLinks(html);
+    const links = serialMatches(html, searchTitle);
 
     for (const link of links) {
       const titleMatch = link.match(/\/titles\/([A-Z]{4})\/(\d{5})/i);
@@ -10073,7 +8852,7 @@ async function findCoverUrlByStoreSearch(searchTitle) {
         }
 
         const data = await response.json();
-        const imageUrl = findImageUrlInObject(data);
+        const imageUrl = storeArtwork(data, { title: searchTitle });
 
         if (imageUrl) {
           return {
@@ -10287,16 +9066,7 @@ async function downloadImageToFolder(imageUrl, imgname, targetDir) {
 
   const contentType = response.headers.get('content-type') || '';
 
-  if (contentType.toLowerCase().includes('application/json')) {
-    const data = await response.json();
-    const nestedImageUrl = findImageUrlInObject(data);
-
-    if (nestedImageUrl && nestedImageUrl !== imageUrl) {
-      return downloadImageToFolder(nestedImageUrl, imgname, targetDir);
-    }
-
-    throw new Error(`URL returned JSON but no usable image URL was found (${contentType})`);
-  }
+  if (contentType.toLowerCase().includes('application/json')) throw new Error('Expected artwork, received JSON');
 
   const arrayBuffer = await response.arrayBuffer();
   const buffer = Buffer.from(arrayBuffer);

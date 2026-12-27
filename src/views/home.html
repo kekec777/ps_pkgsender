@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PKG Sender</title>
+  <link rel="stylesheet" href="/css/fontawesome.min.css">
+  <link rel="stylesheet" href="/css/solid.min.css">
+  <link rel="stylesheet" href="/css/desk.css?v=3">
+  <link rel="stylesheet" href="/css/shell.css?v=3">
+  <link rel="stylesheet" href="/css/interface.css?v=6">
+</head>
+<body class="portal" data-theme="pkgsender">
+  <div class="workspace">
+    {{{navigation}}}
+    <main class="desk landing manager">
+      {{{mobileBar}}}
+    <section class="hero managerHero">
+      <div>
+        <p class="eyebrow"><i class="fa-solid fa-gamepad"></i> PKG Sender</p>
+<h1>Choose a console</h1>
+
+</div>
+<button class="btn green" id="homeTheme"><i class="fa-solid fa-palette"></i> Themes</button>
+    </section>
+    <div class="manageTabs" role="group" aria-label="Manager views">
+<button type="button" data-view="library" aria-pressed="true"><i class="fa-solid fa-layer-group"></i> Libraries</button>
+<button type="button" data-view="links" aria-pressed="false"><i class="fa-solid fa-link"></i> Shortcuts</button>
+</div>
+<section data-pane="library" class="">
+    <div class="systems">
+      <a href="/ps4">
+        <svg viewBox="0 0 360 180" aria-hidden="true">
+          <defs>
+            <linearGradient id="top" x2="1" y2=".6"><stop stop-color="#64748f"/><stop offset="1" stop-color="#18243c"/></linearGradient>
+            <g id="layer"><path fill="#10182a" d="M47 74l175 34 91-50-6 21-91 51-175-35z"/><path fill="#070e1a" d="M222 108l91-50-6 21-91 51z"/><path fill="url(#top)" d="M47 74l88-45 178 29-91 50z"/></g>
+          </defs>
+          <use href="#layer" y="27"/><use href="#layer"/>
+          <path stroke="#4fc5ff" stroke-width="2" fill="none" d="M91 105l87-46 90 15"/>
+          <path stroke="#060b14" stroke-width="4" d="M51 94l158 31"/>
+          <path stroke="#58657a" stroke-width="3" d="M166 118l13 3m9 2 13 3"/>
+        </svg>
+        <h2>PS4 library <i class="fa-solid fa-arrow-right"></i></h2>
+        <p>PS4 packages</p>
+        <small>Package installer · Port 12800</small>
+      </a>
+      <a href="/ps5">
+        <svg viewBox="0 0 360 180" aria-hidden="true">
+          <defs>
+            <linearGradient id="white"><stop stop-color="#9cadd2"/><stop offset=".48" stop-color="white"/><stop offset="1" stop-color="#a1b5df"/></linearGradient>
+            <linearGradient id="dark"><stop stop-color="#1b2a46"/><stop offset=".7" stop-color="#060918"/><stop offset="1" stop-color="#465b89"/></linearGradient>
+          </defs>
+          <ellipse cx="176" cy="158" rx="67" ry="10" fill="#0c1124"/>
+          <path fill="url(#white)" d="M119 10l67 22 21 119-68 5Q154 96 119 10"/>
+          <path fill="url(#dark)" stroke="#508dff" stroke-width="2" d="M133 20l64 13-7 121-42 2Q158 77 133 20"/>
+          <path fill="url(#white)" d="M174 35l78-24q-28 73-16 132l-61 16q17-65-1-124"/>
+          <path fill="none" stroke="#8fa3cd" stroke-width="3" d="M165 87v7m0 7v12"/>
+        </svg>
+        <h2>PS5 library <i class="fa-solid fa-arrow-right"></i></h2>
+        <p>PS5, PS4, PS2, Switch and Retro / PS1</p>
+        <small>etaHEN DPI · Port {{dpiPort}}</small>
+      </a>
+    </div>
+</section>
+<section data-pane="links" class="" hidden>
+<div class="links-grid"><a class="link-card" href="/ps5/homebrew"><span class="link-icon"><i class="fa-solid fa-layer-group"></i></span><strong>Homebrew apps</strong></a>
+<a class="link-card" href="/ps5/payloads"><span class="link-icon"><i class="fa-solid fa-file"></i></span><strong>Payloads & ELF</strong></a>
+<a class="link-card" href="/ps5/links"><span class="link-icon"><i class="fa-solid fa-link"></i></span><strong>PS5 links</strong></a>
+<a class="link-card" href="/ps5/tools"><span class="link-icon"><i class="fa-solid fa-gear"></i></span><strong>Console tools</strong></a></div>    <a class="hostLink" href="/ps5/relapse/">Open Relapse host{{^relapseAvailable}} (missing){{/relapseAvailable}} <i class="fa-solid fa-arrow-up-right-from-square"></i></a>
+</section>
+
+    </main>
+  </div>
+  <script src="/js/navigation.js?v=5"></script>
+  <script src="/js/interface.js?v=5"></script>
+  <script src="/js/manager.js?v=6"></script>
+</body>
+</html>

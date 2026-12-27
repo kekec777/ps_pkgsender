@@ -1,0 +1,189 @@
+.desk button.editCover {
+  background: none;
+  border: none;
+  color: var(--highlight);
+  font:
+    600 14px 'Segoe UI',
+    sans-serif;
+  padding: 6px 0;
+  margin: 1px 0 5px;
+}
+.editCover:hover {
+  text-decoration: underline;
+}
+.editCover i {
+  margin-right: 5px;
+}
+#repairPanel {
+  grid-column: 1/-1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#repairProgress {
+  display: block;
+  width: 100%;
+  margin: 8px 0;
+  accent-color: #4784ff;
+}
+#repairDetail {
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+#reviewList {
+  margin-top: 12px;
+}
+#reviewList ul {
+  max-height: 200px;
+  overflow: auto;
+}
+body:has(#coverPicker[open]) {
+  overflow: hidden;
+}
+#coverPicker {
+  --card: #182336;
+  --link: #91baff;
+  width: min(900px, 96vw);
+  max-width: 96vw;
+  max-height: 92dvh;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 22px;
+  border-radius: 20px;
+  box-shadow: 0 24px 64px #0007;
+}
+[data-theme='light'] #coverPicker {
+  --card: white;
+  --link: #225fcf;
+}
+#coverPicker::backdrop {
+  background: #020617c9;
+}
+#coverPicker[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+#coverPicker header,
+#coverPicker footer,
+#coverSearch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#coverPicker header {
+  justify-content: space-between;
+}
+#coverPicker h2 {
+  font-size: 24px;
+  letter-spacing: -0.7px;
+  margin: 0;
+}
+#coverPicker p {
+  color: var(--muted);
+  margin: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+#pickerGame {
+  max-height: 44px;
+  overflow: auto;
+}
+#coverPicker .pickerBtn,
+#coverTerm,
+.coverChoice {
+  border: 1px solid var(--border);
+  background: var(--card);
+  border-radius: 11px;
+  color: inherit;
+  padding: 10px 14px;
+  font-size: 15px;
+}
+#coverTerm {
+  flex: 1;
+  min-width: 0;
+}
+#coverPicker .primary {
+  background: #2863d5;
+  color: white;
+}
+#coverPicker button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+#coverPicker button:hover,
+#coverPicker :focus-visible {
+  border-color: var(--link);
+}
+#coverPicker #pickerClose {
+  font-size: 24px;
+  line-height: 1;
+}
+#coverResults {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(138px, 1fr));
+  gap: 12px;
+  overflow: auto;
+  min-height: 110px;
+  overscroll-behavior: contain;
+}
+.coverChoice {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  padding: 8px;
+  gap: 5px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.coverChoice img {
+  width: 100%;
+  aspect-ratio: 4/5;
+  object-fit: contain;
+  background: #080e19;
+  border-radius: 7px;
+}
+.coverChoice strong {
+  font-size: 14px;
+  line-height: 1.3;
+}
+.coverChoice small {
+  color: var(--muted);
+}
+.coverChoice[aria-pressed='true'] {
+  border-color: var(--link);
+  box-shadow: inset 0 0 0 2px var(--link);
+}
+#coverPicker footer {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  flex-wrap: wrap;
+}
+#coverPicker footer label {
+  margin-right: auto;
+  font-size: 14px;
+}
+#coverPicker input[type='checkbox'] {
+  accent-color: #347aff;
+}
+@media (max-width: 600px) {
+  #coverPicker {
+    padding: 14px;
+  }
+  #coverSearch {
+    flex-wrap: wrap;
+  }
+  #coverTerm {
+    flex-basis: 100%;
+  }
+  #coverPicker .pickerBtn {
+    font-size: 14px;
+    padding: 9px 10px;
+  }
+  #coverPicker footer label {
+    width: 100%;
+  }
+  #coverResults {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
