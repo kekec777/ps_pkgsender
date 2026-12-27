@@ -25,6 +25,42 @@
     tabs.forEach((tab) => tab.setAttribute('aria-pressed', String(tab.dataset.view === name)));
   }
   document.querySelectorAll('[data-view]').forEach((b) => (b.onclick = () => view(b.dataset.view)));
+  if ($('options')) {
+    function showSettings() {
+      if (location.hash === '#settings') view('settings');
+    }
+    showSettings();
+    window.addEventListener('hashchange', showSettings);
+    document.querySelectorAll('[data-view]').forEach((button) =>
+      button.addEventListener('click', () => {
+        if (button.dataset.view !== 'settings' && location.hash === '#settings')
+          history.replaceState(null, '', location.pathname + location.search);
+      }),
+    );
+  }
+  if (host) {
+    async function syncAddress() {
+      try {
+        const response = await fetch('/api/ps5ip', { cache: 'no-store' });
+        if (!response.ok) throw new Error();
+        const { variable } = await response.json();
+        if (typeof variable !== 'string' || variable === host.value) return;
+        host.value = variable;
+        host.dispatchEvent(new Event('input'));
+        if ($('payloadHost')) $('payloadHost').textContent = variable || 'PS5-IP';
+        const refresh = $('refreshRomsBtn') || $('refreshGamesBtn') || (home && $('refreshBtn'));
+        if (refresh) refresh.click();
+      } catch {
+        window.logActivity?.(
+          'Could not check the shared PS5 address. Verify the target before sending.',
+        );
+      }
+    }
+    window.addEventListener('focus', syncAddress);
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted) syncAddress();
+    });
+  }
   if (!query) return;
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') list?.querySelectorAll('details[open]').forEach((m) => (m.open = false));

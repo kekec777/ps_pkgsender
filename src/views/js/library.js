@@ -30,9 +30,204 @@
     f.button.classList.toggle('collapsed', !state);
     f.button.setAttribute('aria-expanded', String(state));
   }
+  const switchers = [...document.querySelectorAll('[data-layout]')];
+  const layoutKey = 'layout:' + location.pathname;
+  const groups = [];
+  const stemOf = (name) =>
+    normalize(name)
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  const packages = folders
+    .flatMap((folder) =>
+      folder.rows.map((item) => {
+        const name = item.row
+          .querySelector('.pkg-title')
+          .textContent.trim()
+          .replace(/\.pkg$/i, '');
+        const stem = stemOf(name);
+        return {
+          folder,
+          item,
+          name,
+          stem,
+          bytes: Number(item.row.dataset.bytes),
+          key: item.platform + '/' + stem,
+        };
+      }),
+    )
+    .filter((p) => ['ps4', 'ps5'].includes(p.item.platform));
+  // A real top-level game folder defines a card, including nested DLC folders.
+  // Root-level files have synthetic folders and still need filename matching.
+  const updatePattern =
+    /^(?:(.+?) )?((?:update|patch)(?: (?:v|ver|version)? ?\d+(?: \d+)*)?|(?:v|ver|version) ?\d+(?: \d+)*)$/;
+  const byDirectory = new Map();
+  const loose = [];
+  for (const pkg of packages) {
+    const parts = (pkg.item.row.dataset.relative || '').split(/[\\/]/);
+    pkg.update = pkg.stem.match(updatePattern);
+    if (parts.length === 1) {
+      loose.push(pkg);
+      continue;
+    }
+    const key = pkg.item.platform + '/' + parts[0];
+    if (!byDirectory.has(key)) byDirectory.set(key, { name: stemOf(parts[0]), files: [] });
+    byDirectory.get(key).files.push(pkg);
+  }
+  function baseRank(pkg, folder) {
+    const stem = pkg.stem;
+    if (stem && stem === folder) return 6;
+    if (pkg.update || /\b(dlc\d*|patch|update|backport|add ?ons?|expansion|dev mode)\b/.test(stem))
+      return 0;
+    if (/\bbase(?: game)?$/.test(stem)) return 5;
+    if (/(?:cusa|ppsa)\d{5}$/.test(stem)) return 4;
+    if (/(?:cusa|ppsa)\d{5} /.test(stem)) return 1;
+    return 2;
+  }
+  for (const { name, files } of byDirectory.values()) {
+    if (files.length < 2) continue;
+    const base = files.reduce((best, file) => {
+      const delta = baseRank(file, name) - baseRank(best, name);
+      return delta > 0 || (delta === 0 && file.bytes > best.bytes) ? file : best;
+    });
+    for (const file of files) if (file !== base) file.parent = base;
+  }
+  const bases = new Map();
+  for (const pkg of loose) bases.set(pkg.key, bases.has(pkg.key) ? null : pkg);
+  for (const pkg of loose) {
+    const match =
+      pkg.update ||
+      pkg.stem.match(/^(.+?) (?:dlc\d*|add ?ons?|expansion)(?: |$)/) ||
+      pkg.stem.match(/^(.+?(?:ppsa|cusa)\d{5}) (?:[a-z0-9 ]*pack[a-z0-9 ]*|[a-z][a-z0-9]*0{3,})$/);
+    if (!match?.[1]) continue;
+    const base = bases.get(pkg.item.platform + '/' + match[1]);
+    if (base && base !== pkg) pkg.parent = base;
+  }
+  for (const pkg of packages) {
+    const base = pkg.parent;
+    if (!base || base.parent) continue;
+    if (!base.panel) {
+      base.panel = document.createElement('details');
+      base.panel.className = 'addons';
+      base.toggle = document.createElement('summary');
+      base.panel.append(base.toggle);
+      addBatchButton(base);
+      base.lines = document.createElement('div');
+      base.lines.className = 'addonList';
+      base.panel.append(base.lines);
+      base.item.row.append(base.panel);
+      base.children = [];
+      groups.push(base);
+    }
+    const line = document.createElement('div');
+    line.className = 'addonLine';
+    const name = document.createElement('strong');
+    const suffix = pkg.name.toLowerCase().startsWith(base.name.toLowerCase())
+      ? pkg.name.slice(base.name.length)
+      : pkg.name;
+    name.textContent =
+      suffix
+        .replace(/^[ _.\-]+/, '')
+        .replace(/([a-z])0{3,}$/i, '$1')
+        .replace(/[_]+/g, ' ')
+        .replace(/([A-Z])PACK$/, '$1 PACK')
+        .trim() || pkg.name;
+    if (pkg.update) {
+      pkg.item.text += ' update patch';
+      const version = suffix.replace(/^[ _.-]+/, '').replace(/_/g, ' ');
+      name.textContent = /^(update|patch)/i.test(version) ? version : 'Update ' + version;
+    }
+    name.title = pkg.name + '.pkg';
+    const size = document.createElement('small');
+    size.textContent = pkg.item.row.querySelector('.pkg-meta').textContent.trim();
+    const install = document.createElement('button');
+    install.type = 'button';
+    install.className = 'btn green';
+    install.textContent = 'Install';
+    install.setAttribute('aria-label', 'Install ' + pkg.name);
+    const form = pkg.item.row.querySelector('.install-form');
+    const original = form.querySelector('button');
+    install.onclick = () => {
+      if (!original.disabled) form.requestSubmit(original);
+    };
+    new MutationObserver(() => {
+      install.disabled = original.disabled;
+    }).observe(original, { attributes: true, attributeFilter: ['disabled'] });
+    line.append(name, size, install);
+    base.lines.append(line);
+    base.children.push({ pkg, line });
+    pkg.item.row.classList.add('addonSource');
+  }
+  function addBatchButton(base) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn green installExtras';
+    const result = document.createElement('small');
+    result.setAttribute('role', 'status');
+    result.className = 'batchResult';
+    base.panel.append(button, result);
+    base.batchButton = button;
+    button.onclick = async () => {
+      if (button.disabled) return;
+      const selected = base.children.filter((child) => !child.line.hidden);
+      if (!selected.length) return;
+      const target = window.PKGSENDER_CONSOLE.label;
+      const scope = selected.length === base.children.length ? 'all' : 'the matching';
+      if (
+        !confirm(
+          'Queue ' +
+            scope +
+            ' ' +
+            selected.length +
+            ' DLC / update packages for ' +
+            base.name +
+            ' on ' +
+            target +
+            '? The base game is excluded.',
+        )
+      )
+        return;
+      const pathOf = (pkg) => pkg.item.row.querySelector('input[name="filepath"]').value;
+      const files = selected.map((child) => pathOf(child.pkg));
+      button.disabled = true;
+      result.textContent = 'Queueing…';
+      try {
+        const { queued, skipped } = await window.queueAddons(pathOf(base), files);
+        result.textContent = queued + ' queued' + (skipped ? ' · ' + skipped + ' already active' : '');
+        window.logActivity(base.name + ' · ' + result.textContent, 'success');
+      } catch (error) {
+        result.textContent = error.message + ' Check the queue before retrying.';
+        window.logActivity(result.textContent, 'error');
+      } finally {
+        button.disabled = false;
+      }
+    };
+  }
+
+  let grid = false;
+  function setLayout(mode) {
+    grid = mode === 'grid';
+    byId('accordion_pkgs')?.classList.toggle('coverGrid', grid);
+    for (const button of switchers) {
+      button.setAttribute('aria-pressed', String(button.dataset.layout === mode));
+    }
+    updateExpand();
+  }
+  for (const button of switchers) {
+    button.onclick = () => {
+      top();
+      setLayout(button.dataset.layout);
+      apply();
+      try {
+        localStorage.setItem(layoutKey, button.dataset.layout);
+      } catch {}
+    };
+  }
+  try {
+    if (localStorage.getItem(layoutKey) === 'grid') setLayout('grid');
+  } catch {}
   function updateExpand() {
     const list = visible();
-    expand.hidden = !list.length;
+    expand.hidden = grid || !list.length;
     expand.textContent = list.every((f) => f.panel.classList.contains('show'))
       ? 'Collapse all'
       : 'Expand all';
@@ -73,6 +268,27 @@
       count += matches;
       if (query) open(f, !!matches);
       else if (beforeSearch) open(f, beforeSearch.has(f));
+    }
+    if (grid) {
+      for (const base of groups) {
+        const matchedBase = !base.item.row.hidden;
+        let shown = 0;
+        for (const { pkg, line } of base.children) {
+          line.hidden = pkg.item.row.hidden;
+          if (!line.hidden) shown++;
+        }
+        if (base.toggle.textContent !== 'DLC / Update · ' + shown) base.lines.scrollTop = 0;
+        base.panel.hidden = !shown;
+        base.batchButton.hidden = shown < 2;
+        base.batchButton.textContent =
+          (shown === base.children.length ? 'Install all' : 'Install matching') + ' (' + shown + ')';
+        base.toggle.textContent = 'DLC / Update · ' + shown;
+        if (!matchedBase && shown) {
+          base.item.row.hidden = false;
+          base.folder.node.hidden = false;
+          base.panel.open = true;
+        }
+      }
     }
     if (!query) beforeSearch = null;
     chips.forEach((b) =>

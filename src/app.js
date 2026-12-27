@@ -105,7 +105,14 @@ const ps5UploadInstallPollMs = Number.parseInt(process.env.PS5UPLOAD_INSTALL_POL
 const ps5UploadInstallTimeoutMs = Number.parseInt(process.env.PS5UPLOAD_INSTALL_TIMEOUT_MS || String(12 * 60 * 60 * 1000), 10);
 
 
-let currentPS5ipadr = process.env.PS5IP || process.env.PS5_HOST || '';
+const ps5AddressFile = path.join(__dirname, '.ps5-address');
+let currentPS5ipadr = process.env.PS5IP || process.env.PS5_HOST || process.env.PS5_ADDR || '';
+try {
+  const saved = fs.readFileSync(ps5AddressFile, 'utf8').trim();
+  if (isValidHost(saved)) currentPS5ipadr = saved;
+} catch (error) {
+  if (error.code !== 'ENOENT') console.warn('Cannot read saved PS5 address', error.message);
+}
 const ps5ElfPort = Number.parseInt(process.env.PS5_ELF_PORT || '9021', 10);
 const ps5DpiPort = Number.parseInt(process.env.PS5_DPI_PORT || '9090', 10);
 const ps5DpiWebPort = Number.parseInt(process.env.PS5_DPI_WEB_PORT || '12800', 10);
@@ -1658,6 +1665,14 @@ app.post('/api/ps5ip', (req, res) => {
     return res.status(400).json({ message: 'Invalid PS5 IP/host' });
   }
 
+  try {
+    const temp = ps5AddressFile + '.tmp';
+    fs.writeFileSync(temp, newPS5ipadr, { mode: 0o600 });
+    fs.renameSync(temp, ps5AddressFile);
+  } catch (error) {
+    console.error('Cannot save PS5 address', error.message);
+    return res.status(500).json({message: 'Unable to save PS5 address. Check src write permissions.'});
+  }
   currentPS5ipadr = newPS5ipadr;
   res.json({ message: 'PS5 IP address updated', variable: currentPS5ipadr });
 });
@@ -1723,7 +1738,7 @@ app.post('/api/ps5/install', async (req, res) => {
     const isTransferOnlyGame = isPs2Game || isSwitchGame || isRetroGame;
     const host = ps5InstallMode === 'etahen' && !isTransferOnlyGame
       ? getRequiredPs5Host(req)
-      : String(req.body?.host || req.body?.ps5Host || req.query.host || process.env.PS5_ADDR || currentPS5ipadr || '').trim();
+      : String(req.body?.host || req.body?.ps5Host || req.query.host || currentPS5ipadr || '').trim();
 
     const portToUse = Number.parseInt(String(req.body?.port || req.query.port || ps5DpiPort), 10);
 
@@ -2192,6 +2207,49 @@ app.get('/api/covers/download-missing/stream', async (req, res) => {
 app.get('/api/install-queue', (req, res) => {
   res.json(getInstallQueueSnapshot());
 });
+
+app.post('/api/install-queue/addons', (req, res) => {
+  try {
+    const { consoleType, base, files } = req.body || {};
+    if (!['ps4', 'ps5'].includes(consoleType) || !Array.isArray(files) || !files.length) {
+      throw new Error('Choose a console and at least one add-on.');
+    }
+    const host = consoleType === 'ps5' ? currentPS5ipadr : '';
+    if (consoleType === 'ps5' && !isValidHost(host)) throw new Error('Set the PS5 address first.');
+    const check = (file) => {
+      if (typeof file !== 'string') throw new Error('Invalid package name.');
+      const filepath = resolvePkgPathForConsole(file, consoleType);
+      const info = getPkgLibraryInfo(filepath);
+      if (!['ps4', 'ps5'].includes(info.platform) || !fs.statSync(filepath).isFile() ||
+          path.resolve(fs.realpathSync(info.root), info.relative) !== fs.realpathSync(filepath)) {
+        throw new Error('Expected a regular package in the game library.');
+      }
+      return filepath;
+    };
+    // Finish validation before handing any job to the asynchronous worker.
+    const main = check(base);
+    const info = getPkgLibraryInfo(main);
+    const paths = [...new Set(files.map(check))];
+    for (const file of paths) {
+      const other = getPkgLibraryInfo(file);
+      if (file === main || other.platform !== info.platform) throw new Error('Invalid add-on selection.');
+      const folder = (entry) => entry.relative.includes(path.sep) ? entry.relative.split(path.sep)[0] : '';
+      if (folder(other) !== folder(info)) throw new Error('Add-ons must be in the same game folder.');
+    }
+    const active = new Set(installQueue.filter(job =>
+      job.consoleType === consoleType && job.host === host && ['queued', 'running'].includes(job.status)
+    ).map(job => job.filepath));
+    const pending = paths.filter(file => !active.has(file));
+    for (const filepath of pending) {
+      enqueueInstallJob({ consoleType, filepath, host, platformLabel: info.platformLabel,
+        port: consoleType === 'ps5' ? ps5DpiPort : null });
+    }
+    res.status(202).json({queued: pending.length, skipped: paths.length - pending.length, queue: getInstallQueueSnapshot()});
+  } catch (error) {
+    res.status(400).json({message: error.message});
+  }
+});
+
 
 app.post('/api/install-queue/clear-completed', (req, res) => {
   installQueue = installQueue.filter((job) => ['queued', 'running'].includes(job.status));
@@ -2964,7 +3022,7 @@ function buildPs5UploadOpenResponse(filepath) {
 }
 
 function normalizePs5UploadAddr(host) {
-  const raw = String(host || process.env.PS5_ADDR || currentPS5ipadr || '').trim();
+  const raw = String(host || currentPS5ipadr || '').trim();
 
   if (!raw) {
     throw new Error('Missing PS5 address for PS5Upload');
@@ -3438,7 +3496,7 @@ async function uploadProsperoEdenFile(options = {}) {
   const config = getProsperoEdenTargetConfig(options.target);
   const filename = safeUploadBaseName(options.filename || 'upload.bin');
   const relativePath = safeRemoteRelativePath(options.relativePath || filename, filename);
-  const host = String(options.host || process.env.PS5_ADDR || currentPS5ipadr || '').trim();
+  const host = String(options.host || currentPS5ipadr || '').trim();
 
   if (!Buffer.isBuffer(options.buffer) || options.buffer.length === 0) {
     throw new Error('Missing upload body');
@@ -3502,7 +3560,7 @@ function resolvePs5sx2TempFile(filename) {
 async function uploadPs5sx2BiosFile(options = {}) {
   const filename = safeUploadBaseName(options.filename || 'bios.bin');
   const relativePath = safeRemoteRelativePath(options.relativePath || filename, filename);
-  const host = String(options.host || process.env.PS5_ADDR || currentPS5ipadr || '').trim();
+  const host = String(options.host || currentPS5ipadr || '').trim();
 
   if (!Buffer.isBuffer(options.buffer) || options.buffer.length === 0) {
     throw new Error('Missing BIOS upload body');
@@ -5255,7 +5313,7 @@ async function syncPs5HomebrewFromConsole(name, addr) {
 }
 
 function getPs5RemoteHost(options = {}) {
-  const host = String(options.host || process.env.PS5_ADDR || currentPS5ipadr || '').trim();
+  const host = String(options.host || currentPS5ipadr || '').trim();
 
   if (!isValidHost(host.replace(/:\d+$/, ''))) {
     throw new Error('Missing or invalid PS5 host/IP');
@@ -5367,7 +5425,7 @@ async function deletePs5sx2RemoteGame(remotePath, options = {}) {
 
 async function deletePs5HomebrewRemote(folderName, options = {}) {
   const folder = ensureSimpleHomebrewName(folderName);
-  const host = String(options.host || process.env.PS5_ADDR || currentPS5ipadr || '').trim();
+  const host = String(options.host || currentPS5ipadr || '').trim();
 
   if (!isValidHost(host.replace(/:\d+$/, ''))) {
     throw new Error('Missing or invalid PS5 host/IP');
@@ -5398,7 +5456,7 @@ async function deployPs5HomebrewAppWithPs5Upload(folderName, options = {}) {
     throw new Error('Homebrew app not found');
   }
 
-  const host = String(options.host || process.env.PS5_ADDR || currentPS5ipadr || '').trim();
+  const host = String(options.host || currentPS5ipadr || '').trim();
 
   if (!isValidHost(host.replace(/:\d+$/, ''))) {
     throw new Error('Missing or invalid PS5 host/IP');
@@ -5620,10 +5678,10 @@ function renderPs5HomebrewPage() {
     </section>
     <section class="panel manageForm" data-pane="settings" hidden>
       <h2>Connection settings</h2>
-      <p class="muted">These values apply to actions on this page.</p>
+      <p class="muted">All PS5 pages use the same console address.</p>
               <div class="field">
-          <label for="ps5Host">PS5 IP / host</label>
-          <input id="ps5Host" type="text" value="${escapeHtml(currentPS5ipadr || '')}" placeholder="192.168.1.110">
+          <input type="hidden" id="ps5Host" value="${escapeHtml(currentPS5ipadr || '')}">
+          <a class="btn secondary" href="/ps5#settings"><i class="fa-solid fa-gear"></i> Change shared PS5 address</a>
         </div>
 
         <input id="ps5Port" type="hidden" value="${ps5FtpPort}">
@@ -5646,7 +5704,7 @@ function renderPs5HomebrewPage() {
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=6"></script>
+  <script src="/js/manager.js?v=8"></script>
 
 
   <script>
@@ -6003,7 +6061,7 @@ function renderPs5HomebrewPage() {
         var remoteRoot = remoteRootInput ? (remoteRootInput.value.trim() || '/data/homebrew') : '/data/homebrew';
 
         if (!host) {
-          setStatus('Enter your PS5 IP first.', 'error');
+          setStatus('Set the address in PS5 library settings first.', 'error');
           return;
         }
 
@@ -6037,7 +6095,7 @@ function renderPs5HomebrewPage() {
         var remotePath = trimTrailingSlashes(remoteRoot) + '/' + app.name;
 
         if (!host) {
-          setStatus('Enter your PS5 IP first.', 'error');
+          setStatus('Set the address in PS5 library settings first.', 'error');
           return;
         }
 
@@ -6214,8 +6272,8 @@ function renderProsperoEdenPage() {
         <h2>PS5Upload settings</h2>
 
         <div class="field">
-          <label for="ps5Host">PS5 IP / host</label>
-          <input id="ps5Host" type="text" value="${escapeHtml(currentPS5ipadr || '')}" placeholder="192.168.1.110">
+          <input type="hidden" id="ps5Host" value="${escapeHtml(currentPS5ipadr || '')}">
+          <a class="btn secondary" href="/ps5#settings"><i class="fa-solid fa-gear"></i> Change shared PS5 address</a>
         </div>
 
         <div class="help-box">
@@ -6230,7 +6288,7 @@ function renderProsperoEdenPage() {
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=6"></script>
+  <script src="/js/manager.js?v=8"></script>
 
   <script>
     const statusBox = document.getElementById('statusBox');
@@ -6493,8 +6551,8 @@ function renderPs5sx2Page() {
         <h2>Deploy settings</h2>
 
         <div class="field">
-          <label for="ps5Host">PS5 IP / host</label>
-          <input id="ps5Host" type="text" value="${escapeHtml(currentPS5ipadr || '')}" placeholder="192.168.1.110">
+          <input type="hidden" id="ps5Host" value="${escapeHtml(currentPS5ipadr || '')}">
+          <a class="btn secondary" href="/ps5#settings"><i class="fa-solid fa-gear"></i> Change shared PS5 address</a>
         </div>
 
         <div class="field">
@@ -6520,7 +6578,7 @@ function renderPs5sx2Page() {
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=6"></script>
+  <script src="/js/manager.js?v=8"></script>
 
   <script>
     const statusBox = document.getElementById('statusBox');
@@ -6699,7 +6757,7 @@ function renderPs5sx2Page() {
 
 
 function renderPs5LinksPage() {
-  const escapedHost = escapeHtml(currentPS5ipadr || '');
+
 
   return `<!doctype html>
 <html lang="en">
@@ -6731,7 +6789,7 @@ function renderPs5LinksPage() {
 <button type="button" data-view="library" aria-pressed="true"><i class="fa-solid fa-layer-group"></i> Services <b id="libraryCount"></b></button>
 <button type="button" data-view="settings" aria-pressed="false"><i class="fa-solid fa-gear"></i> Settings</button>
 </div>
-      <div class="status" id="statusBox">Enter PS5 IP and open a link.</div><section data-pane="library" class="">
+      <div class="status" id="statusBox">Set the PS5 address in PS5 library settings.</div><section data-pane="library" class="">
       <div class="manageSearch">
         <label><i class="fa-solid fa-magnifying-glass"></i><input id="managerQuery" type="search" aria-label="Search library" placeholder="Search services or ports"></label>
       </div>
@@ -6746,8 +6804,8 @@ function renderPs5LinksPage() {
 </section>
 <section data-pane="settings" class="panel manageForm" hidden>
 <h2>Connection</h2>      <div class="field">
-        <label for="ps5Host">PS5 IP / host</label>
-        <input id="ps5Host" type="text" value="${escapedHost}" placeholder="192.168.1.110">
+        <input type="hidden" id="ps5Host" value="${escapeHtml(currentPS5ipadr || '')}">
+          <a class="btn secondary" href="/ps5#settings"><i class="fa-solid fa-gear"></i> Change shared PS5 address</a>
       </div>      <p class="muted">Open web interfaces running directly on the PS5. The links update when you change the PS5 IP / host.</p>
 </section>
 
@@ -6755,7 +6813,7 @@ function renderPs5LinksPage() {
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=6"></script>
+  <script src="/js/manager.js?v=8"></script>
 
   <script>
     (function () {
@@ -6795,7 +6853,7 @@ function renderPs5LinksPage() {
 
         if (!host) {
           anchor.href = '#';
-          anchor.title = 'Enter your PS5 IP first';
+          anchor.title = 'Set the address in PS5 library settings first';
           return;
         }
 
@@ -6811,7 +6869,7 @@ function renderPs5LinksPage() {
         setLink(ps5FileWebuiLink, host, 8888);
 
         if (statusBox) {
-          statusBox.textContent = host ? ('Links are using PS5 host: ' + host) : 'Enter PS5 IP and open a link.';
+          statusBox.textContent = host ? ('Links are using PS5 host: ' + host) : 'Set the PS5 address in PS5 library settings.';
         }
       }
 
@@ -6876,8 +6934,8 @@ function renderRetroManagerPage() {
 </section>
 <section data-pane="settings" class="panel manageForm" hidden>
 <h2>RetroArch / ES-DE</h2>      <div class="field">
-        <label for="ps5Host">PS5 IP / host</label>
-        <input id="ps5Host" type="text" value="${escapeHtml(currentPS5ipadr || '')}" placeholder="192.168.1.110">
+        <input type="hidden" id="ps5Host" value="${escapeHtml(currentPS5ipadr || '')}">
+          <a class="btn secondary" href="/ps5#settings"><i class="fa-solid fa-gear"></i> Change shared PS5 address</a>
       </div>      <p class="muted">
         View and delete installed Retro / PS1 games from <strong>${escapedRoot}</strong>.
         PS2 games stay under the PS5SX2 manager and upload to <strong>/data/PCSX2/games</strong>.
@@ -6888,7 +6946,7 @@ function renderRetroManagerPage() {
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=6"></script>
+  <script src="/js/manager.js?v=8"></script>
 
   <script>
     const statusBox = document.getElementById('statusBox');
@@ -7088,10 +7146,10 @@ function renderPs5PayloadPage() {
     </section>
     <section class="panel manageForm" data-pane="settings" hidden>
       <h2>Connection settings</h2>
-      <p class="muted">These values apply to actions on this page.</p>
+      <p class="muted">All PS5 pages use the same console address.</p>
               <div class="field">
-          <label for="ps5Host">PS5 IP / host</label>
-          <input id="ps5Host" type="text" value="${escapeHtml(currentPS5ipadr || '')}" placeholder="192.168.1.110">
+          <input type="hidden" id="ps5Host" value="${escapeHtml(currentPS5ipadr || '')}">
+          <a class="btn secondary" href="/ps5#settings"><i class="fa-solid fa-gear"></i> Change shared PS5 address</a>
         </div>
 
         <div class="field">
@@ -7113,7 +7171,7 @@ function renderPs5PayloadPage() {
 
         <div class="help-box">
           <strong>Payload Manager integration:</strong> sending to port 9021 executes the payload in memory only.
-          To make the payload show in <strong>http://${escapeHtml(currentPS5ipadr || 'PS5-IP')}:${ps5PayloadManagerPort}/</strong>,
+          To make the payload show in <strong>http://<span id="payloadHost">${escapeHtml(currentPS5ipadr || 'PS5-IP')}</span>:${ps5PayloadManagerPort}/</strong>,
           this page can also copy it to <strong>${escapeHtml(ps5PayloadManagerRemoteDir)}/&lt;payload&gt;/</strong>
           using PS5Upload filesystem access.
         </div>
@@ -7142,7 +7200,7 @@ function renderPs5PayloadPage() {
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=6"></script>
+  <script src="/js/manager.js?v=8"></script>
 
 
   <script>
@@ -7371,17 +7429,17 @@ function renderPs5PayloadPage() {
       if (!cleanHost) {
         if (pldmgrLink) {
           pldmgrLink.href = '#';
-          pldmgrLink.title = 'Enter your PS5 IP first';
+          pldmgrLink.title = 'Set the address in PS5 library settings first';
         }
 
         if (retroarchLink) {
           retroarchLink.href = '#';
-          retroarchLink.title = 'Enter your PS5 IP first';
+          retroarchLink.title = 'Set the address in PS5 library settings first';
         }
 
         if (ps5FileWebuiLink) {
           ps5FileWebuiLink.href = '#';
-          ps5FileWebuiLink.title = 'Enter your PS5 IP first';
+          ps5FileWebuiLink.title = 'Set the address in PS5 library settings first';
         }
 
         return;
@@ -7502,7 +7560,7 @@ function renderPs5PayloadPage() {
       var host = hostInput.value.trim();
 
       if (!host) {
-        setStatus('Enter your PS5 IP first.', 'error');
+        setStatus('Set the address in PS5 library settings first.', 'error');
         return Promise.reject(new Error('Missing PS5 IP'));
       }
 
@@ -7525,7 +7583,7 @@ function renderPs5PayloadPage() {
       var host = hostInput.value.trim();
 
       if (!host) {
-        setStatus('Enter your PS5 IP first.', 'error');
+        setStatus('Set the address in PS5 library settings first.', 'error');
         return;
       }
 
@@ -7656,7 +7714,7 @@ function renderPs5PayloadPage() {
 
 
 function renderPs5SupportPage() {
-  const escapedHost = escapeHtml(currentPS5ipadr || '');
+
   const relapseAvailable = fs.existsSync(ps5RelapseDir);
   const etaHenWebUrl = currentPS5ipadr ? `http://${escapeHtml(currentPS5ipadr)}:${ps5DpiWebPort}` : '#';
 
@@ -7697,12 +7755,11 @@ function renderPs5SupportPage() {
         <h2>PS5 connection</h2>
 
         <div class="field">
-          <label for="ps5Host">PS5 IP / host</label>
-          <input id="ps5Host" value="${escapedHost}" placeholder="192.168.1.110">
+          <input type="hidden" id="ps5Host" value="${escapeHtml(currentPS5ipadr || '')}">
+          <a class="btn secondary" href="/ps5#settings"><i class="fa-solid fa-gear"></i> Change shared PS5 address</a>
         </div>
 
         <div class="button-row">
-          <button class="btn green" id="saveHost" type="button"><i class="fa-solid fa-floppy-disk"></i> Save PS5 IP</button>
           <a id="etaHenWeb" class="btn secondary" href="${etaHenWebUrl}" target="_blank" rel="noopener">
             <i class="fa-solid fa-up-right-from-square"></i> Open etaHEN WebUI
           </a>
@@ -7763,7 +7820,7 @@ function renderPs5SupportPage() {
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=6"></script>
+  <script src="/js/manager.js?v=8"></script>
 
   <script>
     const qs = (id) => document.getElementById(id);
@@ -7783,18 +7840,6 @@ function renderPs5SupportPage() {
     }
 
     qs('ps5Host').addEventListener('input', updateEtaHenLink);
-
-    qs('saveHost').addEventListener('click', async () => {
-      setStatus(qs('hostStatus'), 'Saving...', false);
-      const res = await fetch('/api/ps5ip', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ newPS5ipadr: host() })
-      });
-      const data = await res.json();
-      setStatus(qs('hostStatus'), data.message || data.error || (res.ok ? 'Saved' : 'Failed'), !res.ok);
-      updateEtaHenLink();
-    });
 
     qs('sendElf').addEventListener('click', async () => {
       const file = qs('elfFile').files[0];

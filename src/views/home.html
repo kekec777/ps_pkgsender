@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/css/desk.css?v=3">
   <link rel="stylesheet" href="/css/shell.css?v=3">
   <link rel="stylesheet" href="/css/interface.css?v=6">
+  <link rel="stylesheet" href="/css/display.css?v=7">
 </head>
 <body class="portal" data-theme="pkgsender">
   <div class="workspace">
@@ -24,8 +25,9 @@
 <button class="btn green" id="homeTheme"><i class="fa-solid fa-palette"></i> Themes</button>
     </section>
     <div class="manageTabs" role="group" aria-label="Manager views">
-<button type="button" data-view="library" aria-pressed="true"><i class="fa-solid fa-layer-group"></i> Libraries</button>
+<button type="button" data-view="library" aria-pressed="true"><i class="fa-solid fa-layer-group"></i> Game Libraries</button>
 <button type="button" data-view="links" aria-pressed="false"><i class="fa-solid fa-link"></i> Shortcuts</button>
+<button type="button" data-view="tv" aria-pressed="false"><i class="fa-solid fa-tv"></i> TV</button>
 </div>
 <section data-pane="library" class="">
     <div class="systems">
@@ -69,10 +71,18 @@
 <a class="link-card" href="/ps5/tools"><span class="link-icon"><i class="fa-solid fa-gear"></i></span><strong>Console tools</strong></a></div>    <a class="hostLink" href="/ps5/relapse/">Open Relapse host{{^relapseAvailable}} (missing){{/relapseAvailable}} <i class="fa-solid fa-arrow-up-right-from-square"></i></a>
 </section>
 
+<section data-pane="tv" hidden>
+  <div class="tvTiles">
+    <a href="/ps5"><i class="fa-solid fa-gamepad"></i>Game Libraries</a>
+    <a href="/ps5/homebrew"><i class="fa-solid fa-layer-group"></i>Homebrew apps</a>
+    <a href="/ps5/payloads"><i class="fa-solid fa-file"></i>Payloads &amp; ELF</a>
+  </div>
+</section>
     </main>
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
   <script src="/js/manager.js?v=6"></script>
+  <script src="/js/tv.js?v=7"></script>
 </body>
 </html>

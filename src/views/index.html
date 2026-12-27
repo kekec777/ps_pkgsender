@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="/css/shell.css?v=3">
   <link rel="stylesheet" href="/css/cover-picker.css?v=4">
   <link rel="stylesheet" href="/css/interface.css?v=6">
+  <link rel="stylesheet" href="/css/display.css?v=13">
 </head>
 <body class="portal">
   <div class="workspace">
@@ -56,7 +57,11 @@
       <button data-filter="retro">Retro / PS1 <small>{{retroGameCount}}</small></button>
     </div>{{/isPs5}}
     <div class="results"><span id="resultCount" role="status"></span><button id="reset" hidden>Clear filters</button>
-      <button id="expandAll">Expand all</button></div>
+      <button id="expandAll">Expand all</button>
+      <div class="viewSwitch" role="group" aria-label="Library view">
+        <button type="button" data-layout="list" aria-pressed="true" aria-label="List view" title="List view"><i class="fa-solid fa-list"></i><span>List</span></button>
+        <button type="button" data-layout="grid" aria-pressed="false" aria-label="Grid view" title="Grid view"><i class="fa-solid fa-border-all"></i><span>Grid</span></button>
+      </div></div>
   </section>
   <div id="nothing" hidden>No matches. Try another title or clear the filters.</div>
       {{#hasDirs}}
@@ -84,7 +89,7 @@
           <div id="collapse_{{id}}" class="accordion-collapse collapse" aria-labelledby="heading_{{id}}">
             <div class="pkg-list">
               {{#pkgs}}
-              <article class="pkg-row" data-search="{{searchText}}" data-platform="{{platform}}" data-action-type="{{actionType}}">
+              <article class="pkg-row" data-relative="{{relativePath}}" data-bytes="{{bytes}}" data-search="{{searchText}}" data-platform="{{platform}}" data-action-type="{{actionType}}">
                 <button class="cover-button js-preview-image" type="button" data-image="{{imgUrl}}" data-title="{{displayName}}">
                   <img src="{{imgUrl}}" alt="{{displayName}} cover" loading="lazy" decoding="async" onerror="this.closest('.cover-button').classList.add('no-cover'); this.remove();">
                   <span class="cover-fallback"><i class="fa-solid fa-image"></i></span>
@@ -250,7 +255,7 @@
         >
         <button type="submit" class="btn btn-primary">
           <i class="fa-solid fa-rotate"></i>
-          Update
+          {{#isPs5}}Save for all PS5 pages{{/isPs5}}{{^isPs5}}Update{{/isPs5}}
         </button>
       </form></div>
     <div class="quickAppearance"><button class="btn btn-outline-light" id="chooseTheme" type="button"><i class="fa-solid fa-palette"></i> Change theme</button></div>
@@ -308,9 +313,9 @@
   </script>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=6"></script>
-  <script src="/js/actions.js?v=5"></script>
-  <script src="/js/library.js?v=6"></script>
+  <script src="/js/manager.js?v=8"></script>
+  <script src="/js/actions.js?v=13"></script>
+  <script src="/js/library.js?v=13"></script>
   <script src="/js/cover-picker.js?v=5"></script>
 </body>
 </html>

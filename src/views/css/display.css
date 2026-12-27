@@ -1,0 +1,257 @@
+.results {
+  flex-wrap: wrap;
+}
+.viewSwitch {
+  display: flex;
+  gap: 3px;
+  background: var(--surface);
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+}
+#expandAll[hidden] + .viewSwitch {
+  margin-left: auto;
+}
+.results .viewSwitch button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 6px 12px;
+  color: var(--muted);
+  font-weight: 600;
+  border-radius: 8px;
+  text-decoration: none;
+}
+.results .viewSwitch [aria-pressed='true'] {
+  background: var(--ui-primary);
+  color: white;
+}
+#accordion_pkgs.coverGrid {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(min(224px, 100%), 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+#accordion_pkgs.coverGrid .pkg-folder:not([hidden]),
+#accordion_pkgs.coverGrid :is(.accordion-collapse, .pkg-list) {
+  display: contents !important;
+}
+#accordion_pkgs.coverGrid .accordion-header {
+  display: none !important;
+}
+#accordion_pkgs.coverGrid .pkg-row:not([hidden]) {
+  display: flex !important;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  gap: 10px;
+  padding: 12px;
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  position: relative;
+}
+#accordion_pkgs.coverGrid .pkg-row:hover {
+  border-color: var(--ui-tint);
+}
+#accordion_pkgs.coverGrid .cover-button {
+  width: 100% !important;
+  height: auto !important;
+  aspect-ratio: 1;
+  position: relative;
+  background: linear-gradient(145deg, var(--panel-soft), var(--ui-card));
+  border-radius: 12px;
+}
+#accordion_pkgs.coverGrid .cover-button img {
+  position: absolute;
+  inset: 0;
+  object-fit: contain;
+}
+.coverGrid .cover-fallback {
+  font-size: 38px;
+  color: var(--muted);
+}
+#accordion_pkgs.coverGrid .pkg-title {
+  font-size: 15px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+#accordion_pkgs.coverGrid .pkg-meta {
+  margin-top: auto;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: left;
+}
+#accordion_pkgs.coverGrid .pkg-folder-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+}
+#accordion_pkgs.coverGrid .pkg-platform-row {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  align-items: center;
+}
+#accordion_pkgs.coverGrid .install-btn {
+  width: 100%;
+  white-space: normal;
+  min-height: 40px;
+  background: var(--ui-primary);
+  color: white;
+  padding: 8px;
+}
+.tvTiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+.tvTiles a {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 22px;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  min-height: clamp(170px, 23vw, 320px);
+  background: var(--surface);
+  color: var(--text);
+  font-size: clamp(17px, 2vw, 30px);
+  text-decoration: none;
+  font-weight: 700;
+}
+.tvTiles i {
+  font-size: 2em;
+  color: var(--ui-tint);
+}
+.tvTiles a:is(:hover, :focus) {
+  outline: 3px solid var(--ui-tint);
+  outline-offset: 3px;
+  background: var(--ui-primary);
+  color: white;
+}
+.tvTiles a:is(:hover, :focus) i {
+  color: inherit;
+}
+@media (max-width: 700px) {
+  .tvTiles {
+    grid-template-columns: 1fr;
+  }
+  .tvTiles a {
+    min-height: 120px;
+    gap: 12px;
+  }
+  .viewSwitch span {
+    display: none;
+  }
+  .results .viewSwitch button {
+    padding: 6px 10px;
+  }
+  #accordion_pkgs.coverGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+  }
+  #accordion_pkgs.coverGrid .pkg-row:not([hidden]) {
+    padding: 8px;
+    gap: 7px;
+  }
+  #accordion_pkgs.coverGrid .pkg-title {
+    font-size: 13px;
+  }
+  #accordion_pkgs.coverGrid .install-btn {
+    font-size: 12px;
+  }
+}
+
+.addons,
+#accordion_pkgs.coverGrid .pkg-row.addonSource:not([hidden]) {
+  display: none !important;
+}
+#accordion_pkgs.coverGrid .addons:not([hidden]) {
+  display: block !important;
+  order: 5;
+}
+#accordion_pkgs.coverGrid .pkg-row:has(.addons[open]) {
+  align-self: start;
+}
+.coverGrid .addons summary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  list-style: none;
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--ui-tint);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 7px;
+}
+.coverGrid .addons summary:after {
+  content: '+';
+}
+.coverGrid .addons[open] summary:after {
+  content: '−';
+}
+.addonLine {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding: 12px 0 2px;
+  font-size: 13px;
+}
+.addonLine strong {
+  grid-column: 1/-1;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.addonLine small {
+  color: var(--muted);
+}
+.manager .addonLine .btn {
+  font-size: 12px;
+  padding: 6px 12px;
+}
+#accordion_pkgs.coverGrid:has(.addons[open]) {
+  align-items: start;
+}
+@media (max-width: 500px) {
+  .addonLine {
+    grid-template-columns: 1fr;
+  }
+  .addonLine strong {
+    font-size: 12px;
+  }
+}
+
+.coverGrid .addonList {
+  max-height: min(45vh, 360px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-inline: 3px;
+}
+.coverGrid .addonLine[hidden] {
+  display: none !important;
+}
+
+.manager .addons .installExtras {
+  width: 100%;
+  margin-top: 9px;
+  padding: 8px 4px;
+  white-space: normal;
+}
+.batchResult:not(:empty) {
+  display: block;
+  color: var(--muted);
+  margin-top: 7px;
+  overflow-wrap: anywhere;
+}

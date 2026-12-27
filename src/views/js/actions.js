@@ -71,7 +71,8 @@
     requestJson(consoleConfig.ipApi || '/api/ps4ip')
       .then(function (data) {
         ipOutput.textContent = data.variable || 'Not set';
-        ipInput.value = data.variable || '';
+        if (ipInput.value === ipInput.defaultValue)
+          ipInput.value = ipInput.defaultValue = data.variable || '';
       })
       .catch(function (error) {
         ipOutput.textContent = 'Error';
@@ -93,7 +94,7 @@
         body: JSON.stringify(ipPayload),
       })
         .then(function (data) {
-          ipOutput.textContent = data.variable;
+          ipInput.value = ipInput.defaultValue = ipOutput.textContent = data.variable;
           showToast(data.message || consoleLabel + ' IP updated', 'success');
         })
         .catch(function (error) {
@@ -106,6 +107,12 @@
   }
   setupGoTopButton();
   loadCurrentIp();
+  if (consoleConfig.ipApi === '/api/ps5ip') {
+    window.addEventListener('focus', loadCurrentIp);
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted) loadCurrentIp();
+    });
+  }
 
   // Shared request and notification helpers.
   function requestJson(url, options) {
@@ -545,6 +552,18 @@
         }
       });
   });
+
+  window.queueAddons = async (base, files) => {
+    const data = await requestJson('/api/install-queue/addons', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ consoleType: consoleConfig.type, base, files }),
+    });
+    installQueueHideRequested = false;
+    showInstallQueueBox();
+    updateQueue(data.queue);
+    return data;
+  };
 
   byId('queueToggle').onclick = function () {
     const box = byId('installQueueBox');
