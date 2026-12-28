@@ -228,73 +228,103 @@ module.exports = function (app, api) {
     }
   });
 
+  function prepare(body, { games, licences }, json) {
+    const host = api.host();
+    if (!host || body?.host !== host)
+      throw new Error('Check the shared PS5 address and refresh this page.');
+
+    const game = games.find((g) => g.id === body.id);
+    if (!game) throw new Error('Game no longer in library.');
+    const rap = body.licence ? licences.find((l) => l.id === body.licence) : null;
+    if (body.licence && (!rap || game.type !== 'PKG')) throw new Error('Invalid licence selection.');
+    const parts = game.parts || [game];
+    if (
+      game.parts &&
+      (JSON.stringify(body.parts) !== JSON.stringify(parts.map((p) => p.id)) ||
+        body.target !== api.target())
+    )
+      throw Error('Packages or destination changed. Refresh first.');
+    if (!game.parts && body.parts) throw Error('Package set changed. Refresh first.');
+    if (body.skipExtras && game.parts) game.parts = parts.filter((p) => !p.extra);
+    for (const part of parts) local(part);
+    const filepath = local(game);
+    const launch = body.launch === true;
+    if ((launch || body.target) && body.target !== api.target())
+      throw Error('Destination changed. Refresh first.');
+    if (launch && (!json || (game.type !== 'PKG' && !game.parts?.some((p) => p.extra)) || game.warning))
+      throw Error('Check the package set first.');
+    if (active().some((j) => j.ps3.launch) || opening)
+      throw Error('Wait for PS5SX3 to open before sending another game.');
+    let rapName = rap?.name;
+    if (rap) {
+      if (fs.statSync(local(rap)).size !== 16)
+        throw Error('Invalid RAP size. Choose a 16-byte licence file.');
+      identify(game, licences);
+      if (body.useContentId) {
+        if (!game.contentId || body.useContentId !== game.contentId || isContentId(stem(rap.name)))
+          throw Error('Check the licence and refresh the library.');
+        rapName = game.contentId + '.rap';
+      }
+    }
+    const busy = api
+      .jobs()
+      .some(
+        (j) =>
+          j.consoleType === 'ps3' &&
+          ['running', 'queued'].includes(j.status) &&
+          (j.ps3.game.parts || [j.ps3.game]).some((p) =>
+            parts.some((other) => other.name.toLowerCase() === p.name.toLowerCase()),
+          ),
+      );
+    if (busy) throw new Error('This game is already in the queue.');
+    return {
+      consoleType: 'ps3',
+      host,
+      filepath,
+      title: game.bundleTitle || game.name,
+      platformLabel: 'PS3',
+      ps3: { game, rap, rapName, launch },
+    };
+  }
   app.post('/api/ps5/ps3/transfer', (req, res) => {
     try {
-      const host = api.host();
-      if (!host || req.body?.host !== host)
-        throw new Error('Check the shared PS5 address and refresh this page.');
-      const { games, licences } = scan();
-      const game = games.find((g) => g.id === req.body.id);
-      if (!game) throw new Error('Game no longer in library.');
-      const rap = req.body.licence ? licences.find((l) => l.id === req.body.licence) : null;
-      if (req.body.licence && (!rap || game.type !== 'PKG'))
-        throw new Error('Invalid licence selection.');
-      const parts = game.parts || [game];
-      if (
-        game.parts &&
-        (JSON.stringify(req.body.parts) !== JSON.stringify(parts.map((p) => p.id)) ||
-          req.body.target !== api.target())
-      )
-        throw Error('Packages or destination changed. Refresh first.');
-      if (!game.parts && req.body.parts) throw Error('Package set changed. Refresh first.');
-      if (req.body.skipExtras && game.parts) game.parts = parts.filter((p) => !p.extra);
-      for (const part of parts) local(part);
-      const filepath = local(game);
-      const launch = req.body.launch === true;
-      if ((launch || req.body.target) && req.body.target !== api.target())
-        throw Error('Destination changed. Refresh first.');
-      if (
-        launch &&
-        (!req.is('application/json') ||
-          (game.type !== 'PKG' && !game.parts?.some((p) => p.extra)) ||
-          game.warning)
-      )
-        throw Error('Check the package set first.');
-      if (active().some((j) => j.ps3.launch) || opening)
-        throw Error('Wait for PS5SX3 to open before sending another game.');
-      let rapName = rap?.name;
-      if (rap) {
-        if (fs.statSync(local(rap)).size !== 16)
-          throw Error('Invalid RAP size. Choose a 16-byte licence file.');
-        identify(game, licences);
-        if (req.body.useContentId) {
-          if (!game.contentId || req.body.useContentId !== game.contentId || isContentId(stem(rap.name)))
-            throw Error('Check the licence and refresh the library.');
-          rapName = game.contentId + '.rap';
-        }
-      }
-      const busy = api
-        .jobs()
-        .some(
-          (j) =>
-            j.consoleType === 'ps3' &&
-            ['running', 'queued'].includes(j.status) &&
-            (j.ps3.game.parts || [j.ps3.game]).some((p) =>
-              parts.some((other) => other.name.toLowerCase() === p.name.toLowerCase()),
-            ),
-        );
-      if (busy) throw new Error('This game is already in the queue.');
-      const job = api.enqueue({
-        consoleType: 'ps3',
-        host,
-        filepath,
-        title: game.bundleTitle || game.name,
-        platformLabel: 'PS3',
-        ps3: { game, rap, rapName, launch },
-      });
+      const job = api.enqueue(prepare(req.body, scan(), req.is('application/json')));
       res.status(202).json({ id: job.id });
-    } catch (e) {
-      res.status(400).json({ message: e.message });
+    } catch (error) {
+      res.status(400).json({ message: error.message });
+    }
+  });
+  app.post('/api/ps5/ps3/batch', (req, res) => {
+    try {
+      const { games, host, target } = req.body || {};
+      if (
+        !req.is('application/json') ||
+        req.headers['sec-fetch-site'] === 'cross-site' ||
+        !Array.isArray(games) ||
+        !games.length ||
+        target !== api.target()
+      )
+        throw Error('Check the game selection and destination.');
+      const library = scan(),
+        names = new Set(),
+        ids = new Set();
+      const jobs = games.map((input) => {
+        if (ids.has(input.id)) throw Error('Duplicate game.');
+        ids.add(input.id);
+        const job = prepare({ ...input, host, target, launch: false }, library, true);
+        const game = job.ps3.game;
+        if (game.warning) throw Error(game.name + ' · ' + game.warning);
+        for (const part of game.parts || [game]) {
+          const name = part.name.toLowerCase();
+          if (names.has(name)) throw Error('Two games use the same destination: ' + part.name);
+          names.add(name);
+        }
+        return job;
+      });
+      for (const job of jobs) api.enqueue(job);
+      res.status(202).json({ queued: jobs.length, skipped: 0 });
+    } catch (error) {
+      res.status(400).json({ message: error.message });
     }
   });
   async function transfer(job) {

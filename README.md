@@ -140,18 +140,16 @@ console software and supported game formats.
 - Integrated PS5Upload web interface.
 - Links to supported PS5 companion tools.
 
-## 🆕 What's new in v2.9.0
+## 🆕 What's new in v2.10.0
 
-- Dedicated PS3 game library.
-- PS3 game grouping.
-- Improved game inventory management.
-- Configurable console library paths.
-- Platform-specific title handling.
-- Shared game library components.
-- Updated navigation and library interfaces.
-- Improved cover management.
-- Improved application structure.
-- PS5-focused console management.
+- Select multiple games in List or Grid and queue them together. PS4 and PS5 use **Install selected**. Retro, PS3 and Switch use **Transfer selected**.
+- Use **Install all** on a grouped PS4 or PS5 title in List view to review the base, updates and DLC. Choose the whole set, just the base, or just the extras.
+- Configure **Settings → Add scan path** in each library. Give each path a system name and comma-separated extensions. The most specific ROM folder takes precedence. Transfer folders remain separate.
+- Select multiple games in **On PS5** and review their paths before deleting them. The batch stops if a removal cannot be verified.
+- Edit all four default shortcuts or add your own in **Links → Settings**. Use `{ps5}` in a URL to follow the shared console address.
+- Manage sources and updates directly in **Payloads & ELF → Library**. Homebrew release selection now supports ZIP and PKG files. ZIP updates refresh the local app folder. PKG files download to your browser.
+
+Back up `src/.library-paths.json`, `src/.ps5-address` and `src/.service-links.json` if present before upgrading. Existing scan paths load automatically. Keep the backup if you plan to roll back after saving new scan settings.
 
 See the [latest release](https://github.com/kekec777/ps_pkgsender/releases/latest)
 for release information.

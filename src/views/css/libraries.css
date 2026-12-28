@@ -103,6 +103,7 @@
   color: var(--text);
 }
 #pathForm {
+  grid-column: 1 / -1;
   margin-bottom: 20px;
   border-bottom: 1px solid var(--border);
   padding-bottom: 18px;
@@ -335,4 +336,124 @@
 }
 #onItems .btn.removeGame {
   margin-left: auto;
+}
+
+#selectionBar[hidden] {
+  display: none;
+}
+#selectionBar {
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+#selectionBar label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  margin: 0;
+}
+#selectionCount {
+  margin-right: auto;
+  font-size: 14px;
+  color: var(--muted);
+}
+#selectionBar input,
+#onItems input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  accent-color: var(--ui-primary);
+  cursor: pointer;
+}
+#onItems article:has(input:checked) {
+  border-color: var(--highlight);
+  background: color-mix(in srgb, var(--surface) 88%, var(--ui-primary));
+}
+#deletePath {
+  max-height: 34vh;
+  overflow: auto;
+}
+#deletePath strong,
+#deletePath small {
+  display: block;
+}
+#deletePath strong {
+  color: var(--text);
+  margin-top: 8px;
+}
+#pathForm .scanHeading {
+  margin-top: 24px;
+  justify-content: space-between;
+}
+#pathForm .scanHeading h3 {
+  margin: 0;
+}
+#scanFields > div {
+  display: grid;
+  grid-template-columns: minmax(135px, 1fr) minmax(210px, 2fr) minmax(150px, 1.3fr) auto;
+  align-items: start;
+  border: 1px solid var(--border);
+  background: var(--panel-soft);
+  padding: 16px;
+  border-radius: 16px;
+}
+#scanFields label {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+#scanFields .form-control {
+  font-size: 15px;
+  line-height: 1.5;
+  font-weight: 400;
+  width: 100%;
+  margin: 0;
+  min-height: 50px;
+  color: var(--text);
+  background: var(--row-bg);
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
+#scanFields .form-control:focus {
+  outline: 2px solid var(--highlight);
+}
+#scanFields textarea.form-control {
+  height: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+#scanFields button {
+  margin-top: 28px;
+}
+@media (max-width: 1020px) {
+  #scanFields > div {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  #scanFields label:not(:first-child) {
+    grid-column: 1/-1;
+  }
+  #scanFields button {
+    grid-area: 1/2;
+  }
+}
+@media (max-width: 600px) {
+  #onItems article {
+    gap: 10px;
+    padding: 12px;
+  }
+  #onItems img,
+  #onItems i {
+    width: 44px;
+    height: 44px;
+  }
+  #onItems article strong {
+    flex: 1 1 50%;
+  }
 }

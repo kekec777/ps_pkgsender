@@ -677,6 +677,16 @@
       });
   });
 
+  window.queueGames = async (selection) => {
+    const data = await requestJson(selection.platform === 'ps3' ? '/api/ps5/ps3/batch' : '/api/install-queue/games', {
+      method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify(selection)
+    });
+    installQueueHideRequested=false;
+    showInstallQueueBox();
+    if(data.queue) updateQueue(data.queue);
+    else refreshInstallQueue();
+    return data;
+  };
   window.queueAddons = async (base, files) => {
     const data = await requestJson('/api/install-queue/addons', {
       method: 'POST',

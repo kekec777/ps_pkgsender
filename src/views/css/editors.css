@@ -1,0 +1,126 @@
+.portal .senderEditor {
+  margin: auto;
+  padding: 24px;
+  width: min(490px, 94vw);
+  max-height: 92dvh;
+  overflow: auto;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  box-shadow: 0 20px 70px #0006;
+  overflow-wrap: anywhere;
+}
+.senderEditor::backdrop {
+  background: #030818ad;
+  backdrop-filter: blur(4px);
+}
+.senderEditor form,
+.senderEditor label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.senderEditor label {
+  margin: 8px 0;
+  font-weight: 650;
+}
+.senderEditor h2,
+.senderEditor p {
+  margin: 0;
+}
+.senderEditor small,
+.senderEditor p,
+.serviceRow small {
+  display: block;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.55;
+  font-weight: 400;
+}
+.senderEditor input,
+.senderEditor select {
+  font: inherit;
+  font-weight: 400;
+  font-size: 16px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 13px;
+  border: 1px solid var(--border);
+  background: var(--row-bg);
+  border-radius: 12px;
+  color: var(--text);
+}
+.senderEditor option {
+  background: var(--surface);
+}
+.senderEditor :is(input, select):focus {
+  outline: 2px solid var(--highlight);
+}
+.senderEditor footer,
+.serviceRow,
+.serviceHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.senderEditor footer {
+  justify-content: flex-end;
+}
+.senderEditor .editorError {
+  color: #ff879b;
+}
+.senderEditor .editorError:empty {
+  display: none;
+}
+.serviceHead {
+  justify-content: space-between;
+}
+.serviceRow {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--border);
+}
+.serviceRow > div {
+  flex: 1 1 175px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.portal .senderEditor .btn,
+.portal .serviceRow .btn {
+  color: var(--text);
+  background: var(--panel-soft);
+  padding: 11px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.portal .senderEditor .green {
+  color: white;
+  background: var(--ui-primary);
+}
+.portal .senderEditor .red,
+.portal .serviceRow .red {
+  background: #a62645;
+  color: white;
+}
+.portal .senderEditor .btn:hover,
+.portal .serviceRow .btn:hover {
+  border-color: var(--highlight);
+}
+.links-grid .link-card {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.links-grid .link-card[aria-disabled='true'] {
+  opacity: 0.65;
+}
+@media (max-width: 500px) {
+  .serviceRow > div {
+    flex-basis: 100%;
+  }
+  .portal .senderEditor {
+    padding: 17px;
+  }
+}

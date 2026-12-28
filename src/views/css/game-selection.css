@@ -1,0 +1,164 @@
+.pickBar,
+.pickBar label,
+.gameReview footer,
+.desk .pkg-folder .accordion-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pickBar {
+  flex-wrap: wrap;
+  font-size: 14px;
+  padding: 4px 0 10px;
+}
+.pickBar label {
+  margin: 0;
+  cursor: pointer;
+}
+.pickBar span {
+  margin-right: auto;
+  color: var(--muted);
+}
+.portal .pickBar .btn,
+.portal .pickAll {
+  font-size: 14px;
+  white-space: nowrap;
+  padding: 9px 13px;
+}
+.pickBar input,
+.pickGame,
+.pickFolder {
+  flex: none;
+  width: 19px;
+  height: 19px;
+  cursor: pointer;
+  accent-color: var(--ui-primary);
+}
+.pickFolder {
+  margin: 0 0 0 16px;
+}
+.pickAll {
+  margin-right: 12px;
+}
+.desk .pkg-folder .accordion-header {
+  margin: 0;
+  gap: 0;
+}
+.desk .pkg-folder .accordion-button {
+  min-width: 0;
+  flex: 1;
+}
+.pickGame {
+  float: left;
+  margin: 3px 10px 0 0;
+}
+#accordion_pkgs:not(.coverGrid) .singlePick .pickGame {
+  display: none;
+}
+.coverGrid .pickGame {
+  position: absolute;
+  top: 15px;
+  left: 15px;
+  width: 23px;
+  height: 23px;
+  z-index: 2;
+  box-shadow: 0 1px 5px #0008;
+}
+#accordion_pkgs.coverGrid .pkg-row:has(.pickGame:checked),
+.pkg-folder:has(.pickFolder:checked) {
+  outline: 2px solid var(--ui-tint);
+  outline-offset: -2px;
+}
+.gameReview {
+  margin: auto;
+  border-radius: 20px;
+  padding: 22px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  width: min(94vw, 560px);
+  max-height: 92dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.gameReview::backdrop {
+  background: #030818bd;
+}
+.gameReview h2 {
+  font-size: 22px;
+}
+.gameReview p,
+.gameReview small {
+  display: block;
+  color: var(--muted);
+  font-size: 14px;
+  margin: 6px 0;
+}
+.gameReview label:not([hidden]) {
+  display: grid;
+  gap: 6px;
+}
+.gameReview select {
+  max-width: 100%;
+  min-width: 0;
+  background: var(--row-bg);
+  color: var(--text);
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.gameReview option {
+  background: var(--surface);
+}
+.pickList {
+  overflow: auto;
+  max-height: 42dvh;
+  margin: 12px 0;
+}
+.pickList section {
+  border-top: 1px solid var(--border);
+  padding: 10px 0;
+}
+.gameReview footer {
+  justify-content: flex-end;
+}
+.gameReview [role='status'] {
+  color: #ff879b;
+}
+.portal .gameReview .btn {
+  border-radius: 10px;
+  background: var(--panel-soft);
+  color: var(--text);
+  padding: 10px 16px;
+}
+.portal .gameReview .green {
+  background: var(--ui-primary);
+  color: white;
+}
+@media (max-width: 700px) {
+  .pickBar {
+    gap: 7px;
+  }
+  .pickBar span {
+    min-width: 40%;
+    flex: 1;
+  }
+  .pickBar .btn {
+    flex: auto;
+  }
+  .pickFolder {
+    margin-left: 8px;
+  }
+  .portal .pickAll {
+    font-size: 12px;
+    margin-right: 6px;
+    padding: 8px;
+  }
+  .desk .pkg-folder .accordion-button {
+    padding: 9px 6px;
+  }
+  .desk .pkg-folder .folder-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}

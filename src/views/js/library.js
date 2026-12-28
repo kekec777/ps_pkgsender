@@ -202,6 +202,7 @@
     };
   }
 
+  const selection = window.gameSelection(folders, groups);
   let grid = false;
   function setLayout(mode) {
     grid = mode === 'grid';
@@ -290,6 +291,7 @@
         }
       }
     }
+    selection?.refresh();
     if (!query) beforeSearch = null;
     const n = visible().length;
     byId('resultCount').textContent =

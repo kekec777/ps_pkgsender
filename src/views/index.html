@@ -16,7 +16,8 @@
   <link rel="stylesheet" href="/css/cover-picker.css?v=4">
   <link rel="stylesheet" href="/css/interface.css?v=14">
   <link rel="stylesheet" href="/css/display.css?v=15">
-<link rel="stylesheet" href="/css/libraries.css?v=19">
+<link rel="stylesheet" href="/css/libraries.css?v=23">
+<link rel="stylesheet" href="/css/game-selection.css?v=24">
 </head>
 <body class="portal">
   <div class="workspace">
@@ -77,7 +78,7 @@
                 >
                 <span>{{root}}</span>
               </span>
-              <span class="folder-count"><span class="platform-badge {{platform}}">{{platformLabel}}</span> {{count}} {{unitLabel}}</span>
+              <span class="folder-count"><span class="platform-badge {{platform}}">{{platformLabel}}</span> {{#retro}}<span class="romCount">{{count}} games</span>{{/retro}}{{^retro}}{{count}} {{unitLabel}}{{/retro}}</span>
             </button>
           </h2>
 
@@ -133,6 +134,12 @@
     <button class="btn green" id="rescan"><i class="fa-solid fa-rotate"></i> Refresh</button>
   </div>
   <p class="scanNote">{{#native}}Only accessible {{label}} title folders are shown. {{/native}}<span id="scanPath">{{destination}}</span></p>
+  <div class="remoteBar" id="selectionBar" hidden>
+    <label><input id="selectVisible" type="checkbox"> Select visible</label>
+    <span id="selectionCount" role="status"></span>
+    <button type="button" class="btn secondary" id="clearSelection">Clear selection</button>
+    <button type="button" class="btn removeGame" id="deleteSelected" disabled>Delete selected</button>
+  </div>
   <p role="status" id="scanStatus"></p><div id="onItems"></div>
 </section>
 <section data-pane="covers" class="panel manageForm" hidden>
@@ -181,12 +188,17 @@
   <form id="pathForm" data-platform="{{initialPlatform}}">
     <h2>{{label}} on PS5</h2>
     {{#native}}<p>The PS5 installer chooses where packages go. These paths only control where On PS5 looks for {{label}} title IDs.</p>{{/native}}
-    {{^native}}<p>New transfers and On PS5 use this folder. Existing files stay where they are. Use a dedicated game folder under /data or /mnt/usb0.</p>{{/native}}
-    {{#native}}<div id="scanFields" data-current="{{scanJson}}" data-default="{{defaultsJson}}"></div><button id="addPath" type="button" class="btn secondary"><i class="fa-solid fa-plus"></i> Add path</button>{{/native}}
+    {{^native}}<p>New transfers use this folder. Changing scan paths leaves uploads and existing files in place.</p>{{/native}}
     {{^native}}<label for="destination">Transfer folder</label>
     <input id="destination" class="form-control" value="{{destination}}" data-default="{{defaultPath}}" required maxlength="240" autocomplete="off">{{/native}}
     {{#retro}}<p>RetroArch uses system subfolders including psx, ps2 and psp.</p>{{/retro}}
-    <div class="remoteBar"><button class="btn green" type="submit">{{#native}}Save paths{{/native}}{{^native}}Save folder{{/native}}</button><button type="button" id="resetPath" class="btn secondary">Use default</button></div>
+    <div class="remoteBar scanHeading"><h3>Scan paths</h3><button id="addPath" type="button" class="btn secondary"><i class="fa-solid fa-plus"></i> Add scan path</button></div>
+    <p>These paths control On PS5 and Installed labels. Separate extensions with commas.</p>
+    {{#native}}<p>Only registered titles with app.pkg are eligible. Extensions filter files inside each title folder.</p>{{/native}}
+    {{#ps3Page}}<p>Use a path ending in /dev_hdd0/game for installed games or a disc folder containing games with PS3_GAME. Extensions filter verified boot files in USRDIR.</p>{{/ps3Page}}
+    {{#retro}}<p>The Retro root groups games by subfolder. A separate path for a subfolder overrides the parent’s extensions.</p>{{/retro}}
+    <div id="scanFields" data-current="{{scanJson}}" data-default="{{defaultsJson}}"></div>
+    <div class="remoteBar"><button class="btn green" type="submit">Save paths</button><button type="button" id="resetPath" class="btn secondary">Use defaults</button></div>
     <span id="pathStatus" role="status"></span>
   </form>
   {{#showAddress}}
@@ -274,9 +286,10 @@
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
   <script src="/js/manager.js?v=14"></script>
-  <script src="/js/actions.js?v=19"></script>
-  <script src="/js/library.js?v=19"></script>
+  <script src="/js/actions.js?v=24"></script>
+  <script src="/js/game-selection.js?v=24"></script>
+  <script src="/js/library.js?v=24"></script>
   <script src="/js/cover-picker.js?v=5"></script>
-  <script src="/js/console-library.js?v=19"></script>
+  <script src="/js/console-library.js?v=23"></script>
 </body>
 </html>

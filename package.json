@@ -1,10 +1,11 @@
 {
   "name": "ps5-pkg-sender",
-  "version": "1.0.0",
+  "version": "2.10.0",
   "private": true,
   "description": "Self-hosted PS5 game library, package sender, homebrew, payload and emulator manager",
   "main": "src/app.js",
   "scripts": {
+    "test": "node --test",
     "start": "node src/app.js",
     "dev": "node --watch src/app.js"
   },

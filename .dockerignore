@@ -6,3 +6,11 @@ src/*.tmp
 BACKUP
 screenshots
 node_modules
+src/.library-paths.json
+src/.service-links.json
+src/.ps5-address
+src/.cover-picks.json
+src/public/ps5-homebrew
+src/public/ps5-payloads
+*.env
+.env*

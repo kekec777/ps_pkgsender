@@ -35,7 +35,7 @@ module.exports = function inventory(app, api) {
   const tickets = new Map();
   let deleting = false;
   const list = async (addr, folder) => (await api.list(addr, folder, { limit: 10000 })).entries;
-  async function native(key, addr, roots, warnings) {
+  async function native(key, addr, roots, warnings, target) {
     const apps = await api.request(
       '/api/ps5/apps/installed?addr=' + encodeURIComponent(addr),
       {},
@@ -44,12 +44,19 @@ module.exports = function inventory(app, api) {
     if (!Array.isArray(apps.titles)) throw Error('PS5 installed titles unavailable.');
     if (apps.incomplete) warnings.push('The console returned a partial list.');
     const folders = new Map();
-    for (const root of roots) {
+    for (const rule of roots) {
+      const root = rule.path;
       try {
         for (const entry of await list(addr, root)) {
-          if (!entry.isDir || !pattern[key].test(entry.name)) continue;
+          if (
+            !entry.isDir ||
+            entry.isLink ||
+            !pattern[key].test(entry.name) ||
+            (target && entry.name !== target.id)
+          )
+            continue;
           const paths = folders.get(entry.name) || [];
-          paths.push(root + '/' + entry.name);
+          paths.push({ folder: root + '/' + entry.name, rule });
           folders.set(entry.name, paths);
         }
       } catch (e) {
@@ -70,10 +77,17 @@ module.exports = function inventory(app, api) {
         continue;
       const paths = folders.get(id);
       const verified = [];
-      for (const folder of paths) {
+      const systems = new Set();
+      for (const { folder, rule } of paths) {
         try {
-          if ((await list(addr, folder)).some((f) => !f.isDir && f.name === 'app.pkg' && f.size > 0))
+          const files = (await list(addr, folder)).filter((f) => !f.isDir && f.size > 0);
+          if (
+            files.some((f) => f.name === 'app.pkg') &&
+            files.some((f) => rule.extensions.includes(path.extname(f.name).toLowerCase()))
+          ) {
             verified.push(folder);
+            systems.add(rule.system);
+          }
         } catch (e) {
           warnings.push(folder + ' — unavailable');
         }
@@ -81,6 +95,7 @@ module.exports = function inventory(app, api) {
       if (!verified.length) continue;
       rows.push({
         id,
+        system: [...systems].join(' · '),
         name: game.title_name || id,
         path: verified.join(' · '),
         type: 'package',
@@ -89,14 +104,11 @@ module.exports = function inventory(app, api) {
     }
     return rows;
   }
-  async function ps3(addr, target, warnings) {
-    const root = target.endsWith('/rpcs3/games')
-      ? path.dirname(target)
-      : '/data/homebrew/PPSA99303/rpcs3';
-    const games = root + '/dev_hdd0/game';
+  async function ps3(addr, rules, warnings, target) {
     const rows = [];
     let readable = 0;
-    for (const dir of [games, target]) {
+    for (const { path: dir, system, extensions } of rules) {
+      if (target && path.dirname(target.path) !== dir) continue;
       let files;
       try {
         files = await list(addr, dir);
@@ -105,10 +117,11 @@ module.exports = function inventory(app, api) {
         warnings.push(dir + ' — ' + e.message);
         continue;
       }
-      const disc = dir === target;
+      const disc = !dir.endsWith('/dev_hdd0/game');
       for (const entry of files) {
         if (!entry.isDir || !safe(entry.name) || (!disc && !ps3Id.test(entry.name))) continue;
         const folder = dir + '/' + entry.name;
+        if (entry.isLink || (target && folder !== target.path)) continue;
         const base = folder + (disc ? '/PS3_GAME' : '');
         try {
           let removable = true;
@@ -127,12 +140,17 @@ module.exports = function inventory(app, api) {
             continue;
           if (
             !(await list(addr, base + '/USRDIR')).some(
-              (f) => !f.isDir && /^(EBOOT\.BIN|ISO\.BIN\.ENC|EBOOT\.PBP)$/i.test(f.name) && f.size > 0,
+              (f) =>
+                !f.isDir &&
+                /^(EBOOT\.BIN|ISO\.BIN\.ENC|EBOOT\.PBP)$/i.test(f.name) &&
+                f.size > 0 &&
+                extensions.includes(path.extname(f.name).toLowerCase()),
             )
           )
             continue;
           rows.push({
             id: meta.TITLE_ID,
+            system,
             name: meta.TITLE || entry.name,
             path: folder,
             type: disc ? 'disc' : 'PS5SX3',
@@ -145,31 +163,55 @@ module.exports = function inventory(app, api) {
       }
     }
     if (!readable) throw Error(warnings.join(' · '));
-    return { entries: rows, folder: games + ' · ' + target };
+    return { entries: rows };
   }
-  async function scan(key, addr) {
-    const roots = api.roots()[key],
+  async function scan(key, addr, target) {
+    const roots = api.rules()[key],
       warnings = [];
     let data;
-    if (key === 'ps3') data = await ps3(addr, roots, warnings);
+    if (key === 'ps3') data = await ps3(addr, roots, warnings, target);
     else if (Object.hasOwn(pattern, key))
-      data = { entries: await native(key, addr, roots, warnings), folder: roots.join(' · ') };
+      data = { entries: await native(key, addr, roots, warnings, target) };
     else if (key === 'switch' || key === 'retro') {
-      const files = await api.roms(key, addr, roots);
-      data = {
-        folder: roots,
-        entries: files
-          .filter(
-            (f) =>
-              f.path.startsWith(roots + '/') &&
-              f.path === path.normalize(f.path) &&
-              f.path.split('/').slice(1).every(safe),
-          )
-          .map((f) => ({ ...f, id: f.path, type: 'ROM', removable: true })),
-      };
+      const entries = new Map(),
+        exclude = new Set(roots.map((r) => r.path));
+      let readable = 0;
+      for (const rule of roots) {
+        try {
+          if (target && !target.path.startsWith(rule.path + '/')) continue;
+          const files = await api.roms(
+            key,
+            addr,
+            rule.path,
+            rule.extensions,
+            exclude,
+            warnings,
+            target?.path,
+          );
+          readable++;
+          for (const f of files) {
+            if (
+              !f.path.startsWith(rule.path + '/') ||
+              f.path !== path.normalize(f.path) ||
+              !f.path.split('/').slice(1).every(safe)
+            )
+              continue;
+            const system =
+              key === 'retro' && rule.system === 'Retro' && rule.path === api.roots().retro
+                ? f.system
+                : rule.system;
+            entries.set(f.path, { ...f, system, id: f.path, type: 'ROM', removable: true });
+          }
+        } catch (e) {
+          warnings.push(rule.path + ' — ' + e.message);
+        }
+      }
+      if (!readable) throw Error(warnings.join(' · '));
+      data = { entries: target ? [...entries.values()] : api.images([...entries.values()], key) };
     } else throw Error('Unknown library.');
-    if (addr !== api.address() || roots !== api.roots()[key]) throw Error('Settings changed. Refresh.');
-    return { ...data, warnings };
+    if (addr !== api.address() || roots !== api.rules()[key]) throw Error('Settings changed. Refresh.');
+    data.entries.sort((a, b) => a.system.localeCompare(b.system) || a.name.localeCompare(b.name));
+    return { ...data, folder: roots.map((r) => r.path).join(' · '), warnings };
   }
   const signature = (key, addr, row) =>
     JSON.stringify([key, addr, row.type, row.id, row.path, row.name, row.size, row.modifiedAt]);
@@ -182,7 +224,14 @@ module.exports = function inventory(app, api) {
       for (const row of data.entries) {
         if (!row.removable) continue;
         const token = crypto.randomUUID();
-        tickets.set(token, { signature: signature(key, addr, row), until: Date.now() + 900000 });
+        tickets.set(token, {
+          signature: signature(key, addr, row),
+          rules: api.rules()[key],
+          addr,
+          id: row.id,
+          path: row.path,
+          until: Date.now() + 900000,
+        });
         if (tickets.size > 20000) tickets.delete(tickets.keys().next().value);
         row.token = token;
       }
@@ -205,7 +254,9 @@ module.exports = function inventory(app, api) {
     tickets.delete(token);
     try {
       const addr = api.address();
-      const { entries } = await scan(key, addr);
+      if (ticket.rules !== api.rules()[key] || addr !== ticket.addr)
+        throw Error('Settings changed. Refresh first.');
+      const { entries } = await scan(key, addr, ticket);
       const row = entries.find(
         (item) => item.removable && signature(key, addr, item) === ticket.signature,
       );

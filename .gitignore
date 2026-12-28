@@ -89,3 +89,11 @@ src/public/ps5-homebrew/exfat/
 
 # Local PKGsender library configuration
 /src/.library-paths.json
+/src/.service-links.json
+/src/.ps5-address
+/src/.*.tmp
+/PS1Games/
+/PS3Games/
+/PSPGames/
+/Retro/
+*.rap

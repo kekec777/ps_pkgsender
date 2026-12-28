@@ -1,0 +1,64 @@
+.payloadTools,
+.engineInfo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.payloadTools {
+  margin: 14px 0 6px;
+}
+.manager .payloadTools #managerHint {
+  margin: 0 auto 0 0;
+}
+.manager .payloadTools .btn {
+  font-size: 14px;
+  padding: 10px 13px;
+}
+.engineInfo {
+  justify-content: flex-end;
+  font-size: 13px;
+  margin: 6px 0 14px;
+  overflow-wrap: anywhere;
+}
+.engineInfo a,
+#payloadList .available {
+  color: var(--ui-tint);
+}
+.manager #ps5EngineUpdateStatus,
+.manager #payloadUpdateStatus:not(:empty) {
+  display: block !important;
+}
+#payloadUpdateStatus:not(:empty) {
+  font-size: 14px;
+  background: var(--surface);
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+#payloadUpdateStatus.failed {
+  color: #ff879b;
+}
+#payloadList .payload-name small:empty,
+#payloadList .extraActions [hidden] {
+  display: none;
+}
+@media (max-width: 700px) {
+  #payloadList .payload-actions > .btn {
+    padding: 9px 7px;
+  }
+  #payloadList .payload-actions > .btn i {
+    display: none;
+  }
+  .payloadTools #managerHint {
+    flex-basis: 100%;
+  }
+  .engineInfo {
+    justify-content: flex-start;
+  }
+  .manager .payloadTools .btn {
+    font-size: 13px;
+    padding: 9px 10px;
+  }
+}
