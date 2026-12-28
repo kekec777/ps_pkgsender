@@ -406,7 +406,7 @@ game locations on the PS5.
 | --- | --- |
 | PS4 / PS5 | Managed by the package installer |
 | PS3 | Configured PS3 library path |
-| PS2 | Configured RetroArch PS2 system folder |
+| PS2 | `/data/homebrew/PPSA99169/ROMS/ps2` |
 | PS1 | `/data/homebrew/PPSA99169/ROMS/psx` |
 | Retro | `/data/homebrew/PPSA99169/ROMS/<SYSTEM>` |
 | Switch | `/data/prosperoeden/roms` |
