@@ -1,8 +1,8 @@
 {
-  "name": "ps4-ps5-pkg-sender",
+  "name": "ps5-pkg-sender",
   "version": "1.0.0",
   "private": true,
-  "description": "PS4/PS5 PKG Sender web UI with PS5 Relapse/etaHEN helpers",
+  "description": "Self-hosted PS5 game library, package sender, homebrew, payload and emulator manager",
   "main": "src/app.js",
   "scripts": {
     "start": "node src/app.js",
