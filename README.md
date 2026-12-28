@@ -45,20 +45,21 @@ and package installation operations.
 
 ## 🎮 Supported game libraries
 
-| Platform | Library | Target console |
-| --- | --- | --- |
-| PlayStation 5 | PS5 packages | PS5 |
-| PlayStation 4 | Compatible PS4 packages | PS5 |
-| PlayStation 3 | PS3 game library | PS5 |
-| PlayStation 2 | PS5SX2 / PCSX2 | PS5 |
-| PlayStation 1 | Retro game library | PS5 |
-| PlayStation Portable | PSP / Retro library | PS5 |
-| Nintendo Switch | ProsperoEden | PS5 |
-| Retro systems | RetroArch libraries | PS5 |
+All game libraries are managed for use with PlayStation 5.
 
-Game library support does not guarantee that every game is playable.
-Compatibility depends on the console firmware, installed homebrew,
-emulator and game format.
+| Library | Description |
+| --- | --- |
+| Retro | PS1, PS2, PSP and other supported RetroArch systems |
+| PS3 | PS3 game library management |
+| PS4 | Compatible PS4 packages for PS5 |
+| PS5 | Native PS5 packages |
+| Nintendo Switch | ProsperoEden game library |
+
+PS2 games are part of the Retro library and run through
+the RetroArch application installed on the PS5.
+
+Game compatibility depends on the installed emulator,
+console software and supported game formats.
 
 ## ✨ Features
 
@@ -122,8 +123,8 @@ emulator and game format.
 ### Emulator libraries
 
 - PS3 game library management.
-- PS2 game management through PS5SX2 / PCSX2.
-- PS1 and PSP game library management.
+- PS2 game management through RetroArch.
+- PS1, PS2 and PSP game library management through RetroArch.
 - RetroArch ROM library management.
 - Nintendo Switch library management through ProsperoEden.
 - Supported emulator file uploads and remote file management.
@@ -163,9 +164,8 @@ for release information.
 | `/ps4` | PS4 package library for PS5 |
 | `/ps5` | PS5 package library |
 | `/ps5/ps3` | PS3 game library |
-| `/ps5/retro` | Retro game libraries |
+| `/ps5/retro` | PS1, PS2, PSP and other RetroArch libraries |
 | `/ps5/nintendoswitch` | Nintendo Switch library |
-| `/ps5/ps5sx2` | PS2 games and BIOS management |
 | `/ps5/retro/console` | Remote Retro game management |
 | `/ps5/nintendoswitch/console` | Remote Switch game management |
 | `/ps5/homebrew` | Homebrew application manager |
@@ -336,13 +336,6 @@ PS5_HOMEBREW_DEPLOY_METHOD=ps5upload
 PS5_HOMEBREW_REMOTE_ROOT=/data/homebrew
 
 # ==========================================
-# PS2 / PS5SX2
-# ==========================================
-
-PS2_GAME_REMOTE_ROOT=/data/PCSX2/games
-PCSX2_BIOS_REMOTE_DIR=/data/PCSX2/bios
-
-# ==========================================
 # RETROARCH
 # ==========================================
 
@@ -413,7 +406,7 @@ game locations on the PS5.
 | --- | --- |
 | PS4 / PS5 | Managed by the package installer |
 | PS3 | Configured PS3 library path |
-| PS2 | `/data/PCSX2/games` |
+| PS2 | Configured RetroArch PS2 system folder |
 | PS1 | `/data/homebrew/PPSA99169/ROMS/psx` |
 | Retro | `/data/homebrew/PPSA99169/ROMS/<SYSTEM>` |
 | Switch | `/data/prosperoeden/roms` |
@@ -454,6 +447,8 @@ This file is specific to your installation and should not
 be committed to GitHub.
 
 ### Retro folder structure
+
+The Retro library includes PS1, PS2, PSP and other supported RetroArch systems.
 
 Retro uploads preserve the top-level source system folder.
 
@@ -676,9 +671,6 @@ the PlayStation homebrew community.
 
 - [PS5Upload](https://github.com/phantomptr/ps5upload)
   — PS5 transfers, package installation and filesystem operations.
-
-- [PS5SX2](https://github.com/Swordpdf/PS5SX2)
-  — PCSX2 port for PlayStation 5.
 
 - [RetroArch](https://www.retroarch.com/)
   — Retro game emulation frontend.
