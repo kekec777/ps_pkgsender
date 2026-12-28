@@ -14,8 +14,9 @@
   <link rel="stylesheet" href="/css/desk.css?v=3">
   <link rel="stylesheet" href="/css/shell.css?v=3">
   <link rel="stylesheet" href="/css/cover-picker.css?v=4">
-  <link rel="stylesheet" href="/css/interface.css?v=6">
-  <link rel="stylesheet" href="/css/display.css?v=13">
+  <link rel="stylesheet" href="/css/interface.css?v=14">
+  <link rel="stylesheet" href="/css/display.css?v=15">
+<link rel="stylesheet" href="/css/libraries.css?v=19">
 </head>
 <body class="portal">
   <div class="workspace">
@@ -24,19 +25,21 @@
       {{{mobileBar}}}
     <section class="hero managerHero">
       <div>
-        <p class="eyebrow"><i class="fa-solid fa-gamepad"></i> {{currentConsoleLabel}}</p>
-<h1>Package library</h1>
+        <p class="eyebrow"><i class="fa-solid fa-gamepad"></i> {{detail}}</p>
+<h1>{{label}}</h1>
 <button class="hostChip" id="preferences" data-view="settings"><i class="fa-solid fa-sliders"></i> <span id="currentps4ipadrdiv">Loading…</span></button>
 </div>
 <button class="btn green" id="showQueue"><i class="fa-solid fa-list-check"></i> Queue</button>
     </section>
     <div class="manageTabs" role="group" aria-label="Manager views">
 <button type="button" data-view="library" aria-pressed="true"><i class="fa-solid fa-layer-group"></i> Library <b id="libraryCount">{{totalPkgs}}</b></button>
+<button type="button" data-view="installed" aria-pressed="false"><i class="fa-solid fa-tv"></i> On PS5</button>
 <button type="button" data-view="covers" aria-pressed="false"><i class="fa-solid fa-images"></i> Covers</button>
 <button type="button" data-view="storage" aria-pressed="false"><i class="fa-solid fa-hard-drive"></i> Storage</button>
 <button type="button" data-view="settings" aria-pressed="false"><i class="fa-solid fa-gear"></i> Settings</button>
 </div>
 <section data-pane="library" class="">
+  <div class="gameCheck"><span id="installState" role="status">Checking PS5…</span><button type="button" id="checkGames"><i class="fa-solid fa-rotate"></i> Check PS5</button></div>
   <div id="libraryStart" aria-hidden="true"></div><section class="shelf">
     <div class="finder">
       <label class="query"><i class="fa-solid fa-magnifying-glass"></i>
@@ -47,15 +50,7 @@
         <option value="default">Library order</option><option value="az">Name A–Z</option><option value="za">Name Z–A</option><option value="count">Most files</option>
       </select>
     </div>
-    {{#isPs5}}
-    <div class="chips" aria-label="Platforms">
-      <button data-filter="all">All <small>{{totalPkgs}}</small></button>
-      <button data-filter="ps4">PS4 <small>{{ps4PackageCount}}</small></button>
-      <button data-filter="ps5">PS5 <small>{{ps5PackageCount}}</small></button>
-      <button data-filter="ps2">PS2 <small>{{ps2GameCount}}</small></button>
-      <button data-filter="switch">Switch <small>{{switchGameCount}}</small></button>
-      <button data-filter="retro">Retro / PS1 <small>{{retroGameCount}}</small></button>
-    </div>{{/isPs5}}
+
     <div class="results"><span id="resultCount" role="status"></span><button id="reset" hidden>Clear filters</button>
       <button id="expandAll">Expand all</button>
       <div class="viewSwitch" role="group" aria-label="Library view">
@@ -89,7 +84,7 @@
           <div id="collapse_{{id}}" class="accordion-collapse collapse" aria-labelledby="heading_{{id}}">
             <div class="pkg-list">
               {{#pkgs}}
-              <article class="pkg-row" data-relative="{{relativePath}}" data-bytes="{{bytes}}" data-search="{{searchText}}" data-platform="{{platform}}" data-action-type="{{actionType}}">
+              <article class="pkg-row" data-installed-key="{{installedKey}}" data-relative="{{relativePath}}" {{#ps3Parts}}data-parts="{{ps3Parts}}"{{/ps3Parts}} data-bytes="{{bytes}}" data-search="{{searchText}}" data-platform="{{platform}}" data-action-type="{{actionType}}">
                 <button class="cover-button js-preview-image" type="button" data-image="{{imgUrl}}" data-title="{{displayName}}">
                   <img src="{{imgUrl}}" alt="{{displayName}} cover" loading="lazy" decoding="async" onerror="this.closest('.cover-button').classList.add('no-cover'); this.remove();">
                   <span class="cover-fallback"><i class="fa-solid fa-image"></i></span>
@@ -102,16 +97,17 @@
                 </div>
 
                 <div class="pkg-meta">
-                  <span>{{size}}</span>
+                  <span {{#disc}}data-disc-size="{{ps3Id}}"{{/disc}}>{{size}}</span>
                 </div>
 
-                <form class="install-form" action="{{installAction}}" method="post">
+                <form class="install-form" {{#ps3Id}}data-ps3="{{ps3Id}}" action="/api/ps5/ps3/transfer"{{/ps3Id}}{{^ps3Id}}action="{{installAction}}"{{/ps3Id}} method="post">
                   <input type="hidden" name="filepath" value="{{filepath}}">
                   <button type="submit" class="btn btn-success install-btn">
                     <i class="fa-solid {{actionIcon}}"></i>
                     {{actionLabel}}
                   </button>
                 </form>
+                {{#hasExtras}}<details class="ps3Extras"><summary>DLC / Update · {{extras.length}}</summary>{{#extras}}<div><b>{{extra}}</b> {{name}}</div>{{/extras}}</details>{{/hasExtras}}
               </article>
               {{/pkgs}}
             </div>
@@ -124,26 +120,26 @@
       {{^hasDirs}}
       <div class="empty-state">
         <i class="fa-solid fa-box-open"></i>
-        <h3>No packages found</h3>
-        <p>Make sure PKG_DIR points to the folder containing your .pkg files.</p>
+        <h3>No {{label}} files found</h3>
+        <p>Check the Docker folders listed under Storage.</p>
       </div>
       {{/hasDirs}}
 </section>
+<section data-pane="installed" hidden>
+  <div class="remoteBar">
+    <label class="query"><i class="fa-solid fa-magnifying-glass"></i><input id="onSearch" type="search" placeholder="Search on PS5" aria-label="Search on PS5"></label>
+    {{#manageUrl}}<a href="{{manageUrl}}" class="btn secondary">Manage files</a>{{/manageUrl}}
+    {{#ps3Page}}<button type="button" class="btn secondary" id="openEmulator">Open PS5SX3</button>{{/ps3Page}}
+    <button class="btn green" id="rescan"><i class="fa-solid fa-rotate"></i> Refresh</button>
+  </div>
+  <p class="scanNote">{{#native}}Only accessible {{label}} title folders are shown. {{/native}}<span id="scanPath">{{destination}}</span></p>
+  <p role="status" id="scanStatus"></p><div id="onItems"></div>
+</section>
 <section data-pane="covers" class="panel manageForm" hidden>
-<h2>Cover artwork</h2>    <div class="covers">          {{#isPs5}}
-          <label for="coverPlatformFilter" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:.85rem">
-            Cover platform
-            <select id="coverPlatformFilter" aria-label="Platform for cover downloads" class="form-select form-select-sm" style="width:auto;min-width:115px;background-color:#17253b;color:#f8fafc;border-color:rgba(255,255,255,.25)">
-              <option value="all">All</option>
-              <option value="ps1">PS1</option>
-              <option value="ps2">PS2</option>
-              <option value="ps4">PS4</option>
-              <option value="ps5">PS5</option>
-              <option value="switch">Switch</option>
-              <option value="retro">Retro</option>
-            </select>
-          </label>
-          {{/isPs5}}
+  <h2>{{label}} covers</h2>
+  <p>To change one image, choose Change cover in the library.</p>
+  <div class="covers">
+    <select hidden id="coverPlatformFilter"><option value="{{initialPlatform}}">{{label}}</option></select>
           <label class="debug-live-toggle" for="liveCoverDebug">
             <input type="checkbox" id="liveCoverDebug">
             <span>Live debug</span>
@@ -173,76 +169,27 @@
       </section>
     </div>
 </section>
-<section data-pane="storage" class="panel manageForm" hidden>
-<h2>{{totalDirs}} folders · {{totalSize}}</h2>    <div class="hero-stats hero-stats-two">
-      <div class="stat-card package-stat-card">
-        <div class="package-stat-line">
-          <span>{{ps4PackageCount}}</span>
-          <small>PS4 packages</small>
-        </div>
-        {{#showPs5PackageCount}}
-        <div class="package-stat-line">
-          <span>{{ps5PackageCount}}</span>
-          <small>PS5 packages</small>
-        </div>
-        {{/showPs5PackageCount}}
-        {{#showPs2GameCount}}
-        <div class="package-stat-line">
-          <span>{{ps2GameCount}}</span>
-          <small>PS2 games</small>
-        </div>
-        {{/showPs2GameCount}}
-        {{#showSwitchGameCount}}
-        <div class="package-stat-line">
-          <span>{{switchGameCount}}</span>
-          <small>Switch games</small>
-        </div>
-        {{/showSwitchGameCount}}
-        {{#showRetroGameCount}}
-        <div class="package-stat-line">
-          <span>{{retroGameCount}}</span>
-          <small>Retro / PS1 games</small>
-        </div>
-        {{/showRetroGameCount}}
-      </div>
-
-      <div class="stat-card size-stat-card">
-        <div class="size-stat-line">
-          <small>PS4 size</small>
-          <span>{{ps4Size}}</span>
-        </div>
-        {{#showPs5Size}}
-        <div class="size-stat-line">
-          <small>PS5 size</small>
-          <span>{{ps5Size}}</span>
-        </div>
-        {{/showPs5Size}}
-        {{#showPs2Size}}
-        <div class="size-stat-line">
-          <small>PS2 size</small>
-          <span>{{ps2Size}}</span>
-        </div>
-        {{/showPs2Size}}
-        {{#showSwitchSize}}
-        <div class="size-stat-line">
-          <small>Switch size</small>
-          <span>{{switchSize}}</span>
-        </div>
-        {{/showSwitchSize}}
-        {{#showRetroSize}}
-        <div class="size-stat-line">
-          <small>Retro size</small>
-          <span>{{retroSize}}</span>
-        </div>
-        {{/showRetroSize}}
-        <div class="size-stat-line total">
-          <small>Total size</small>
-          <span>{{totalSize}}</span>
-        </div>
-      </div>
-    </div>
+<section data-pane="storage" class="panel manageForm pathPanel" hidden>
+  <h2>{{label}} storage</h2>
+  <strong>{{totalPkgs}} files · {{totalDirs}} folders · <span data-total="{{totalBytes}}">{{totalSize}}</span></strong>
+  <h3>Docker library</h3>{{#sources}}<code>{{.}}</code>{{/sources}}
+  <h3>{{#native}}PS5 scan paths{{/native}}{{^native}}PS5 transfer folder{{/native}}</h3>
+  <code id="savedPath">{{destination}}</code>
+  <button type="button" class="btn secondary" data-view="settings">Edit folder</button>
 </section>
-<section data-pane="settings" id="options" class="panel manageForm" hidden>
+<section data-pane="settings" id="options" class="panel manageForm pathPanel" hidden>
+  <form id="pathForm" data-platform="{{initialPlatform}}">
+    <h2>{{label}} on PS5</h2>
+    {{#native}}<p>The PS5 installer chooses where packages go. These paths only control where On PS5 looks for {{label}} title IDs.</p>{{/native}}
+    {{^native}}<p>New transfers and On PS5 use this folder. Existing files stay where they are. Use a dedicated game folder under /data or /mnt/usb0.</p>{{/native}}
+    {{#native}}<div id="scanFields" data-current="{{scanJson}}" data-default="{{defaultsJson}}"></div><button id="addPath" type="button" class="btn secondary"><i class="fa-solid fa-plus"></i> Add path</button>{{/native}}
+    {{^native}}<label for="destination">Transfer folder</label>
+    <input id="destination" class="form-control" value="{{destination}}" data-default="{{defaultPath}}" required maxlength="240" autocomplete="off">{{/native}}
+    {{#retro}}<p>RetroArch uses system subfolders including psx, ps2 and psp.</p>{{/retro}}
+    <div class="remoteBar"><button class="btn green" type="submit">{{#native}}Save paths{{/native}}{{^native}}Save folder{{/native}}</button><button type="button" id="resetPath" class="btn secondary">Use default</button></div>
+    <span id="pathStatus" role="status"></span>
+  </form>
+  {{#showAddress}}
     <div><label for="newPS4ipadr">{{consoleIpTitle}}</label>
           <form id="updateForm" class="ip-form" autocomplete="off">
         <input
@@ -255,9 +202,10 @@
         >
         <button type="submit" class="btn btn-primary">
           <i class="fa-solid fa-rotate"></i>
-          {{#isPs5}}Save for all PS5 pages{{/isPs5}}{{^isPs5}}Update{{/isPs5}}
+          Save for all PS5 pages
         </button>
       </form></div>
+    {{/showAddress}}{{^showAddress}}<input type="hidden" id="newPS4ipadr"><a href="/ps5#settings">Edit shared PS5 address →</a>{{/showAddress}}
     <div class="quickAppearance"><button class="btn btn-outline-light" id="chooseTheme" type="button"><i class="fa-solid fa-palette"></i> Change theme</button></div>
 </section>
 
@@ -311,11 +259,24 @@
   <script>
     window.PKGSENDER_CONSOLE = {{{consoleConfigJson}}};
   </script>
+  <dialog id="confirmDelete"><form method="dialog"><h2>Delete game from PS5?</h2><strong id="deleteName"></strong><p id="deletePath"></p><p id="deleteEffect"></p><p>This cannot be undone. Your Docker library stays intact.</p><div><button value="cancel" class="btn secondary" autofocus>Cancel</button><button value="delete" class="btn removeGame">Delete game</button></div></form></dialog>
+  <dialog id="ps3Transfer" class="panel">
+    <form method="dialog">
+      <h2>Transfer to PS5SX3</h2><strong id="ps3Title"></strong><ol id="ps3Order"></ol>
+      <label id="withExtras" hidden><input type="checkbox" id="includeExtras" checked> Include DLC and updates</label>
+      <label id="ps3LicenceLabel">RAP licence<select id="ps3Licence"></select><small id="rapChoice"></small></label>
+      <label id="renameRap" hidden><input type="checkbox" id="useContentId"> Name the PS5 copy <strong id="rapDest"></strong> using the package content ID</label>
+      <label id="launchChoice" hidden><input type="checkbox" id="launchPs3"> Open PS5SX3 after transfer<br><small>This can close the running game. Close PS5SX3 first. Its startup scan can import all pending packages and licences.</small></label>
+      <p class="muted" id="ps3Notice"></p>
+      <div><button class="btn secondary" value="cancel">Cancel</button><button class="btn green" value="transfer">Transfer</button></div>
+    </form>
+  </dialog>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=8"></script>
-  <script src="/js/actions.js?v=13"></script>
-  <script src="/js/library.js?v=13"></script>
+  <script src="/js/manager.js?v=14"></script>
+  <script src="/js/actions.js?v=19"></script>
+  <script src="/js/library.js?v=19"></script>
   <script src="/js/cover-picker.js?v=5"></script>
+  <script src="/js/console-library.js?v=19"></script>
 </body>
 </html>

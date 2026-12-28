@@ -68,7 +68,7 @@
   function loadCurrentIp() {
     if (!ipOutput || !ipInput) return;
 
-    requestJson(consoleConfig.ipApi || '/api/ps4ip')
+    requestJson(consoleConfig.ipApi || '/api/ps5ip')
       .then(function (data) {
         ipOutput.textContent = data.variable || 'Not set';
         if (ipInput.value === ipInput.defaultValue)
@@ -88,7 +88,7 @@
       const ipPayload = {};
       ipPayload[consoleConfig.ipFieldName || 'newPS4ipadr'] = ipInput.value.trim();
 
-      requestJson(consoleConfig.ipApi || '/api/ps4ip', {
+      requestJson(consoleConfig.ipApi || '/api/ps5ip', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(ipPayload),
@@ -443,6 +443,7 @@
       );
     }
     lastCompleted = recent[0]?.id;
+    if (previousActive && !active.length) window.dispatchEvent(new Event('inventoryChanged'));
     previousActive = active.length;
     byId('queueCount').textContent = active.length || '';
     const items = active.concat(recent.slice(0, 5));
@@ -502,12 +503,135 @@
         byId('installQueueSummary').textContent = 'Queue unavailable. Reopen to retry.';
     }
   }
+  byId('openEmulator')?.addEventListener('click', async (e) => {
+    const button = e.currentTarget,
+      host = ipOutput.textContent.trim();
+    if (
+      !confirm(
+        'Open PS5SX3 on ' +
+          host +
+          '? This can close the running game and import all pending packages and licences.',
+      )
+    )
+      return;
+    button.disabled = true;
+    try {
+      await requestJson('/api/ps5/ps3/open', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host }),
+      });
+      showToast('PS5SX3 launch requested. Check installation progress on your PS5.', 'success');
+    } catch (error) {
+      showToast(error.message, 'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
+  async function transferPS3(id, button) {
+    button.disabled = true;
+    try {
+      const data = await requestJson('/api/ps5/ps3/library');
+      const game = data.games.find((g) => g.id === id);
+      if (!game) throw new Error('Refresh the library to see current PS3 games.');
+      const dialog = byId('ps3Transfer'),
+        select = byId('ps3Licence');
+      select.replaceChildren(new Option('No RAP file', ''));
+      byId('ps3LicenceLabel').hidden = game.type !== 'PKG';
+      if (game.type === 'PKG')
+        for (const rap of data.licences)
+          select.add(new Option(rap.relative, rap.id, false, game.match === rap.id));
+      const extras = game.parts?.filter((part) => part.extra) || [];
+      byId('withExtras').hidden = !extras.length;
+      byId('includeExtras').checked = true;
+      byId('launchChoice').hidden = (game.type !== 'PKG' && !extras.length) || !!game.warning;
+      byId('launchPs3').checked = false;
+      select.onchange = () => {
+        const rap = data.licences.find((item) => item.id === select.value);
+        const offer = rap && game.contentId && !rap.contentNamed;
+        byId('renameRap').hidden = !offer;
+        byId('useContentId').checked = false;
+        byId('rapDest').textContent = offer ? game.contentId + '.rap' : '';
+        byId('rapChoice').textContent = rap
+          ? (rap.id === game.match
+              ? game.idMatch
+                ? 'Content ID match · '
+                : 'Filename match · '
+              : 'Selected · ') + rap.name
+          : 'No licence will be copied.';
+      };
+      select.onchange();
+      byId('ps3Title').textContent = game.bundleTitle || game.relative;
+      const order = byId('ps3Order');
+      order.hidden = !game.parts;
+      order.replaceChildren(
+        ...(game.parts || []).map((part) => {
+          const li = document.createElement('li');
+          li.textContent = part.name;
+          return li;
+        }),
+      );
+      dialog.querySelector('[value=transfer]').textContent = game.parts ? 'Transfer all' : 'Transfer';
+      byId('includeExtras').onchange = () => {
+        const include = byId('includeExtras').checked;
+        Array.from(order.children).forEach((li, i) => (li.hidden = game.parts[i].extra && !include));
+        if (game.type === 'Disc') {
+          byId('launchChoice').hidden = !include;
+          if (!include) byId('launchPs3').checked = false;
+        }
+        dialog.querySelector('[value=transfer]').textContent = include
+          ? 'Transfer all'
+          : 'Transfer base';
+      };
+      const target = byId('destination').defaultValue;
+      const host = ipOutput.textContent.trim();
+      byId('ps3Notice').textContent =
+        'Copy ' +
+        (game.type === 'Disc' ? 'the entire disc folder' : 'the selected files') +
+        ' to ' +
+        host +
+        ' in ' +
+        target +
+        '. Existing files with the same names may be replaced. ' +
+        (game.warning || '') +
+        (game.type === 'PKG' || extras.length
+          ? ' Enable Install Packages in PS5SX3 for automatic import on startup.'
+          : '');
+      dialog.returnValue = '';
+      dialog.showModal();
+      await new Promise((resolve) => dialog.addEventListener('close', resolve, { once: true }));
+      if (dialog.returnValue !== 'transfer') return;
+      await requestJson('/api/ps5/ps3/transfer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          host,
+          id,
+          licence: select.value,
+          skipExtras: !byId('includeExtras').checked,
+          launch: byId('launchPs3').checked,
+          useContentId: byId('useContentId').checked ? game.contentId : null,
+          parts: game.parts?.map((p) => p.id),
+          target,
+        }),
+      });
+      installQueueHideRequested = false;
+      showInstallQueueBox();
+      refreshInstallQueue();
+      showToast('Queued for PS5SX3 · ' + game.name, 'success');
+    } catch (error) {
+      showToast(error.message, 'error');
+    } finally {
+      button.disabled = false;
+    }
+  }
   document.addEventListener('submit', function (event) {
     const form = event.target.closest('.install-form');
     if (!form) return;
 
     event.preventDefault();
 
+    if (form.dataset.ps3) return transferPS3(form.dataset.ps3, form.querySelector('button'));
     installQueueHideRequested = false;
 
     const button = form.querySelector('button');
@@ -524,7 +648,7 @@
       button.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Queueing';
     }
 
-    requestJson(consoleConfig.installApi || form.getAttribute('action') || '/install', {
+    requestJson(consoleConfig.installApi || form.getAttribute('action') || '/api/ps5/install', {
       method: 'POST',
       body: new URLSearchParams(new FormData(form)),
     })

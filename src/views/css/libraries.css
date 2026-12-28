@@ -1,0 +1,338 @@
+.dashCards {
+  display: grid;
+  gap: 12px;
+  margin: 22px 0;
+}
+.dashCards a,
+#onItems article,
+.dashLinks a {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  padding: 16px 22px;
+  color: var(--text);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.dashCards a:hover,
+.dashLinks a:hover {
+  border-color: var(--highlight);
+  background: color-mix(in srgb, var(--surface) 90%, var(--highlight));
+}
+.dashCards i:first-child,
+#onItems i {
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 15px;
+  background: var(--panel-soft);
+  font-size: 23px;
+  color: var(--highlight);
+}
+.dashCards h2 {
+  color: inherit;
+  font-size: 21px;
+  margin: 0 0 3px;
+}
+.dashCards span,
+.dashCards small,
+#onItems small,
+.scanNote,
+.pathPanel p {
+  color: var(--muted);
+  font-size: 14px;
+  display: block;
+  font-weight: 400;
+  line-height: 1.55;
+}
+.dashCards strong,
+#onItems article span {
+  margin-left: auto;
+  text-align: right;
+  flex: none;
+}
+.dashCards i:last-child,
+.pathPanel a,
+#pathStatus {
+  color: var(--highlight);
+}
+.dashLinks,
+.remoteBar {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 16px 0;
+}
+.dashLinks a {
+  flex: auto;
+  justify-content: center;
+  font-weight: 600;
+}
+.remoteBar .query {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.pathPanel,
+.scanNote,
+#scanStatus {
+  overflow-wrap: anywhere;
+}
+.portal .pathPanel code {
+  display: block;
+  color: var(--highlight);
+  padding: 10px 0;
+}
+.pathPanel h3,
+#onItems h3 {
+  margin: 22px 0 10px;
+  font-size: 18px;
+}
+.pathPanel #destination {
+  width: 100%;
+  margin: 12px 0;
+  padding: 13px;
+  border-radius: 10px;
+  background: var(--row-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+#pathForm {
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 18px;
+}
+#onItems article {
+  margin: 10px 0;
+}
+#onItems img {
+  height: 66px;
+  width: 66px;
+  object-fit: cover;
+  border-radius: 12px;
+}
+.portal .manager .manageTabs:has([data-view='installed']) {
+  display: flex;
+  flex-wrap: nowrap;
+}
+@media (max-width: 850px) {
+  .portal .manager .manageTabs:has([data-view='installed']) button {
+    flex: 1;
+    white-space: nowrap;
+    padding-inline: 0;
+    font-size: clamp(11px, 3vw, 14px);
+  }
+  .portal .manager .manageTabs:has([data-view='installed']) :is(i, b) {
+    display: none;
+  }
+}
+@media (max-width: 600px) {
+  .dashCards a,
+  #onItems article {
+    gap: 10px;
+    padding: 12px;
+  }
+  .dashCards i:first-child {
+    width: 38px;
+    height: 38px;
+    font-size: 18px;
+  }
+  .dashCards i:last-child {
+    display: none;
+  }
+  .dashCards span,
+  .dashCards small {
+    font-size: 12px;
+  }
+  .dashCards strong {
+    max-width: 90px;
+    font-size: 14px;
+  }
+  .dashCards h2 {
+    font-size: 18px;
+  }
+  .remoteBar .query {
+    flex-basis: 100%;
+  }
+}
+
+#scanFields > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.portal #scanFields input {
+  min-width: 0;
+  padding: 13px;
+  border-radius: 10px;
+  background: var(--row-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+#scanFields button {
+  font-size: 20px;
+}
+#ps3Order {
+  max-height: 30vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding-left: 26px;
+  color: var(--highlight);
+}
+#ps3Order li {
+  margin-block: 5px;
+}
+#scanStatus {
+  overflow-wrap: anywhere;
+}
+#ps3Transfer {
+  max-height: 90vh;
+  overflow: auto;
+}
+#rapChoice {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  font-weight: 400;
+}
+
+.gameCheck,
+.ps3Extras,
+.installedTag {
+  font-size: 14px;
+}
+.gameCheck {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+  margin: 10px 0;
+  color: var(--muted);
+}
+.gameCheck button {
+  background: none;
+  color: var(--highlight);
+  border: none;
+  white-space: nowrap;
+  font-weight: 650;
+  padding: 9px;
+}
+.portal .installedTag {
+  background: color-mix(in srgb, #10b981 14%, var(--surface));
+  color: #52e0b0;
+  padding: 5px 9px;
+  border-radius: 9px;
+  white-space: nowrap;
+  line-height: 1.3;
+  font-weight: 700;
+  display: inline-flex;
+  font-size: 13px;
+}
+.portal[data-theme='light'] .installedTag {
+  color: #006241;
+}
+.ps3Extras {
+  grid-column: 1/-1;
+  width: 100%;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  color: var(--muted);
+}
+.ps3Extras summary {
+  cursor: pointer;
+  color: var(--highlight);
+  font-weight: 700;
+  padding: 8px 0;
+}
+.ps3Extras div {
+  padding: 9px 0;
+  border-top: 1px solid var(--border);
+}
+.ps3Extras b {
+  color: var(--text);
+  margin-right: 6px;
+}
+.ps3Extras[open] {
+  max-height: 300px;
+  overflow: auto;
+}
+.portal .btn.removeGame {
+  color: #ffb1b8;
+  border: 1px solid #ef66794d;
+  background: #9c1a301f;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.portal[data-theme='light'] .btn.removeGame {
+  color: #9e1535;
+}
+.portal .btn.removeGame:hover,
+#confirmDelete .btn.removeGame {
+  color: white;
+  background: #b62542;
+}
+#confirmDelete {
+  margin: auto;
+  max-width: min(460px, 94vw);
+  padding: 24px;
+  border-radius: 20px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+#confirmDelete::backdrop {
+  background: #030618bd;
+}
+#confirmDelete p {
+  margin: 14px 0;
+  color: var(--muted);
+}
+#confirmDelete form > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+#deleteError {
+  color: #ff879b;
+}
+#onItems article strong {
+  min-width: 0;
+}
+@media (max-width: 700px) {
+  #onItems article {
+    flex-wrap: wrap;
+  }
+  #onItems article strong {
+    flex: 1 1 50%;
+  }
+  #onItems .removeGame {
+    margin-left: auto;
+  }
+  .portal .folder-count {
+    flex-wrap: wrap;
+  }
+  .portal .installedTag {
+    font-size: 11px;
+    padding: 4px 6px;
+  }
+  .portal .pkg-platform-row {
+    flex-wrap: wrap;
+  }
+}
+#confirmDelete .btn.secondary {
+  color: var(--text);
+  background: var(--panel-soft);
+}
+.portal .folder-count .installedTag {
+  margin-inline-start: 6px;
+}
+#onItems .btn.removeGame {
+  margin-left: auto;
+}

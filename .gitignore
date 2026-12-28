@@ -86,3 +86,6 @@ src/.engine-update/
 src/public/ps5-homebrew/apps/
 src/public/ps5-homebrew/exfat/
 *.bak.*
+
+# Local PKGsender library configuration
+/src/.library-paths.json

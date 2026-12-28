@@ -3,7 +3,6 @@
   const search = byId('pkgSearch'),
     sort = byId('sort'),
     expand = byId('expandAll');
-  const chips = [...document.querySelectorAll('[data-filter]')];
   const normalize = (s) =>
     s
       .normalize('NFD')
@@ -248,8 +247,7 @@
     updateExpand();
   };
   let beforeSearch;
-  // A single click isolates a platform. Additional clicks build a selection.
-  const selected = new Set();
+
   const apply = () => {
     const query = normalize(search.value.trim());
     const words = query.split(/\s+/);
@@ -260,7 +258,9 @@
       let matches = 0;
       for (const r of f.rows) {
         const match =
-          (!selected.size || selected.has(r.platform)) && words.every((w) => r.text.includes(w));
+          words.every((w) => /^\d+$/.test(w)
+            ? r.text.replace(/\bps[1-5]\b/g,'').includes(w)
+            : r.text.includes(w));
         if (r.row.hidden === match) r.row.hidden = !match;
         if (match) matches++;
       }
@@ -291,37 +291,19 @@
       }
     }
     if (!query) beforeSearch = null;
-    chips.forEach((b) =>
-      b.setAttribute(
-        'aria-pressed',
-        String(selected.size ? selected.has(b.dataset.filter) : b.dataset.filter === 'all'),
-      ),
-    );
     const n = visible().length;
     byId('resultCount').textContent =
       count + (count === 1 ? ' file in ' : ' files in ') + n + (n === 1 ? ' folder' : ' folders');
     byId('nothing').hidden = !!count || !folders.length;
-    byId('reset').hidden = !query && !selected.size;
+    byId('reset').hidden = !query;
     updateExpand();
   };
   const top = () => {
     const y = byId('libraryStart').getBoundingClientRect().top + window.scrollY;
     if (window.scrollY > y) window.scrollTo({ top: y, behavior: 'instant' });
   };
-  chips.forEach(
-    (b) =>
-      (b.onclick = () => {
-        const p = b.dataset.filter;
-        if (p === 'all') selected.clear();
-        else if (selected.has(p)) selected.delete(p);
-        else selected.add(p);
-        if (selected.size === chips.length - 1) selected.clear();
-        top();
-        apply();
-      }),
-  );
   byId('reset').onclick = () => {
-    selected.clear();
+
     search.value = '';
     top();
     apply();
@@ -387,6 +369,36 @@
       search.select();
     }
   });
+  const discs = [...document.querySelectorAll('[data-disc-size]')];
+  if (discs.length) {
+    const totals = document.querySelectorAll('[data-total]');
+    function size(bytes) {
+      const i = Math.min(4, Math.floor(Math.log10(Math.max(1, bytes)) / 3));
+      return Number((bytes / 1000 ** i).toFixed(2)) + ' ' + ['B', 'kB', 'MB', 'GB', 'TB'][i];
+    }
+    totals.forEach((el) => (el.textContent = 'Measuring…'));
+    fetch('/api/ps5/ps3/sizes')
+      .then((res) => res.json())
+      .catch(() => ({}))
+      .then((data) => {
+        let extra = 0,
+          incomplete = false;
+        for (const disc of discs) {
+          const bytes = data[disc.dataset.discSize];
+          if (!Number.isFinite(bytes)) {
+            disc.textContent = 'Size unavailable';
+            incomplete = true;
+            continue;
+          }
+          disc.textContent = size(bytes+Number(disc.closest('.pkg-row').dataset.bytes));
+          extra += bytes;
+        }
+        totals.forEach(
+          (el) =>
+            (el.textContent = size(Number(el.dataset.total) + extra) + (incomplete ? ' (partial)' : '')),
+        );
+      });
+  }
   byId('showQueue').onclick = () => byId('queueToggle').click();
   apply();
 })();

@@ -1,6 +1,6 @@
 // Shared by the Mustache templates and the standalone management pages.
-function navigation(active) {
-  const library = active === 'ps4' || active === 'ps5';
+function navigation(active, withQueue = true) {
+  const library = ['ps4', 'ps5', 'ps3', 'retro', 'switch'].includes(active) && withQueue;
   const queue = library
     ? '<button id="queueToggle" aria-controls="installQueueBox"><i class="fa-solid fa-list"></i>Send queue <b id="queueCount"></b></button>'
     : '<a href="/ps5#queue"><i class="fa-solid fa-list"></i>Send queue</a>';
@@ -12,16 +12,14 @@ function navigation(active) {
         </header>
         <button type="button" id="appearance" aria-haspopup="dialog"><i class="fa-solid fa-palette"></i> Themes <span id="activeSwatch"></span></button>
         <div class="navLabel">Game Libraries</div>
-        <a href="/ps4" ><i class="fa-solid fa-gamepad"></i>PS4 library</a>
-        <a href="/ps5" ><i class="fa-solid fa-gamepad"></i>PS5 library</a>
+        <a href="/ps5/retro"><i class="fa-solid fa-dice-d20"></i>Retro</a>
+        <a href="/ps5/ps3"><i class="fa-solid fa-compact-disc"></i>PS3</a>
+        <a href="/ps4"><i class="fa-solid fa-gamepad"></i>PS4</a>
+        <a href="/ps5"><i class="fa-solid fa-gamepad"></i>PS5</a>
+        <a href="/ps5/nintendoswitch"><i class="fa-solid fa-toggle-on"></i>Switch</a>
+        <div class="navLabel">My PS5</div>
         ${queue}
         <a href="/ps5#settings"><i class="fa-solid fa-gear"></i>PS5 address</a>
-        <details open>
-          <summary>Games on PS5</summary>
-          <a href="/ps5/nintendoswitch"><i class="fa-solid fa-gamepad"></i>Nintendo Switch</a>
-          <a href="/ps5/ps5sx2"><i class="fa-solid fa-compact-disc"></i>PS5SX2</a>
-          <a href="/ps5/retro"><i class="fa-solid fa-dice-d20"></i>Retro</a>
-        </details>
         <details open>
           <summary>PS5 tools</summary>
           <a href="/ps5/homebrew"><i class="fa-solid fa-folder-tree"></i>Homebrew apps</a>
@@ -36,7 +34,7 @@ function navigation(active) {
   const route =
     active === 'home'
       ? '/'
-      : library
+      : active === 'ps4' || active === 'ps5'
         ? '/' + active
         : '/ps5/' + (active === 'switch' ? 'nintendoswitch' : active);
   return links.replace('href="' + route + '"', 'href="' + route + '" aria-current="page"');

@@ -48,7 +48,8 @@
         host.value = variable;
         host.dispatchEvent(new Event('input'));
         if ($('payloadHost')) $('payloadHost').textContent = variable || 'PS5-IP';
-        const refresh = $('refreshRomsBtn') || $('refreshGamesBtn') || (home && $('refreshBtn'));
+        const refresh =
+          $('refreshRomsBtn') || $('refreshGamesBtn') || $('refreshBtn') || $('ps3Refresh');
         if (refresh) refresh.click();
       } catch {
         window.logActivity?.(
@@ -80,7 +81,38 @@
 
   if (!list) {
     const container = document.querySelector('.remote-list,.links-grid');
-    let entries = [];
+    let entries = [],
+      sections = [];
+    function groupSystems() {
+      const rows = [...container.querySelectorAll(':scope > [data-system]')];
+      if (!rows.length) return;
+      const groups = new Map();
+      for (const row of rows) {
+        const raw = row.dataset.system;
+        const key =
+          {
+            psx: 'PS1',
+            ps1: 'PS1',
+            psp: 'PSP',
+            ps2: 'PS2',
+            gen: 'Gen',
+            megadrive: 'Gen',
+            genesis: 'Gen',
+          }[raw.toLowerCase()] || raw.toUpperCase();
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(row);
+      }
+      sections = [];
+      for (const [name, items] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+        const box = document.createElement('details'),
+          title = document.createElement('summary');
+        box.open = true;
+        box.className = 'systemShelf';
+        box.append(title, ...items);
+        container.append(box);
+        sections.push({ box, title, name, items });
+      }
+    }
     function applySearch() {
       const words = query.value.toLowerCase().trim().split(/\s+/);
       let matches = 0;
@@ -89,6 +121,12 @@
           !!(filter?.value && filter.value !== format) || !words.every((word) => text.includes(word));
         if (!row.hidden) matches++;
       }
+      for (const { box, title, name, items } of sections) {
+        const n = items.filter((row) => !row.hidden).length;
+        title.textContent = name + ' · ' + n;
+        box.hidden = !n;
+        if (n && (query.value || filter?.value)) box.open = true;
+      }
       $('libraryCount').textContent = entries.length || '';
       $('managerHint').textContent = entries.length
         ? matches + ' of ' + entries.length + (filter ? ' files' : ' services')
@@ -96,6 +134,8 @@
       $('managerEmpty').hidden = !entries.length || matches > 0;
     }
     function indexRows() {
+      if (!container.querySelector('.systemShelf')) sections = [];
+      groupSystems();
       entries = Array.from(container.querySelectorAll('.remote-item,.link-card'), (row) => {
         const name = row.querySelector('strong').textContent;
         const format = name.match(/\.([a-z0-9]{1,8})$/i)?.[1].toUpperCase() || 'Other';
@@ -103,9 +143,18 @@
           const icon = document.createElement('span');
           icon.className = 'fileGlyph';
           icon.innerHTML = '<i class="fa-solid fa-gamepad"></i>';
+          if (row.dataset.cover) {
+            const cover = new Image();
+            cover.loading = 'lazy';
+            cover.alt = '';
+            cover.onerror = () => cover.remove();
+            cover.src = row.dataset.cover;
+            icon.append(cover);
+            icon.classList.add('remoteCover');
+          }
           row.prepend(icon);
         }
-        return { row, format, text: row.textContent.toLowerCase() };
+        return { row, format, text: (row.textContent + ' ' + (row.dataset.system || '')).toLowerCase() };
       });
       if (filter && entries.length) {
         const selected = filter.value;
@@ -137,6 +186,36 @@
     $('managerHint').textContent = count + ' of ' + items.length + (home ? ' apps' : ' files');
     $('managerEmpty').hidden = count > 0 || !items.length;
   }
+  let lastCheck = 0;
+  if (!home)
+    window.checkPayloadPresence = async () => {
+      const revision = ++lastCheck;
+      const rows = [...list.querySelectorAll('[data-filename]')];
+      if (!rows.length) return;
+      let names;
+      try {
+        const response = await fetch('/api/ps5/payloads/remote', { cache: 'no-store' });
+        const data = await response.json();
+        if (response.ok && data.ok && Array.isArray(data.payloads)) {
+          names = new Set(
+            data.payloads.map((entry) => (entry.localName || entry.name || '').toLowerCase()),
+          );
+        }
+      } catch {}
+      if (revision !== lastCheck) return;
+      for (const row of rows) {
+        const installed = names?.has(row.dataset.filename.toLowerCase());
+        const type = row.dataset.tags.split(' ')[0];
+        row.dataset.tags = type + ' ' + (!names ? 'unknown' : installed ? 'installed' : 'localonly');
+        const badge = row.querySelector('.fileBadge');
+        if (!badge) continue;
+        badge.textContent = !names ? 'Unknown' : installed ? 'Installed' : 'Server only';
+        badge.title = !names
+          ? 'Could not read the PS5 payload folder'
+          : 'Checked by filename in the PS5 payload folder';
+      }
+      filterRows();
+    };
   function decorate(row) {
     if (!row.dataset.tags || row.dataset.styled) return;
     row.dataset.styled = '1';
@@ -150,7 +229,7 @@
     row.prepend(icon);
     const badge = document.createElement('span');
     badge.className = 'fileBadge';
-    badge.textContent = home ? row.dataset.presence : row.dataset.tags.toUpperCase();
+    badge.textContent = home ? row.dataset.presence : 'Checking…';
     row.querySelector('strong').after(badge);
     const actions = row.querySelector('.homebrew-actions,.payload-actions');
     const more = document.createElement('details');

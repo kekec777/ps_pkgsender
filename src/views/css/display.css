@@ -255,3 +255,122 @@
   margin-top: 7px;
   overflow-wrap: anywhere;
 }
+
+#consoleFiles {
+  font-weight: 600;
+  color: var(--ui-tint);
+  white-space: nowrap;
+  padding: 4px;
+}
+#ps3Transfer {
+  width: min(440px, 92vw);
+  margin: auto;
+  border-radius: 20px;
+  color: var(--text);
+  background: var(--surface);
+  padding: 24px;
+}
+#ps3Transfer::backdrop {
+  background: #030618b8;
+}
+#ps3Transfer form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  overflow-wrap: anywhere;
+}
+#ps3Transfer h2,
+#ps3Transfer p {
+  margin: 0;
+}
+#ps3Transfer form > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+#ps3Transfer select {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+#ps3Transfer button {
+  color: var(--text);
+  background: var(--panel-soft);
+  padding: 10px 16px;
+}
+#ps3Transfer button.green {
+  background: var(--ui-primary);
+  color: white;
+}
+.desk .platform-badge.ps3 {
+  color: #15234d;
+  background: #c4d6ff;
+}
+
+.remoteSwitch {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 16px;
+}
+.remoteSwitch .viewSwitch button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  padding: 9px 12px;
+  font-size: 14px;
+}
+.remoteSwitch button[aria-pressed='true'] {
+  background: var(--ui-primary);
+  color: white;
+}
+.consoleGrid .systemShelf[open] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(215px, 100%), 1fr));
+  gap: 12px;
+}
+.consoleGrid .systemShelf summary {
+  grid-column: 1/-1;
+}
+.manager .consoleGrid .remote-item:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 12px;
+  min-width: 0;
+}
+.manager .consoleGrid .remote-item .fileGlyph.remoteCover {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  font-size: 32px;
+}
+.manager .consoleGrid .remote-actions {
+  margin-top: auto;
+}
+@media (max-width: 600px) {
+  .consoleGrid .systemShelf[open] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .remoteSwitch .viewSwitch button {
+    padding: 9px 6px;
+    font-size: 12px;
+  }
+  .manager .remoteSwitch .btn {
+    font-size: 12px;
+    padding: 10px;
+  }
+}

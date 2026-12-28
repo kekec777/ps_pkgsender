@@ -7,8 +7,10 @@ const { artwork, titleKey } = require('./cover-match');
 
 const digest = (value) => crypto.createHash('sha256').update(value).digest('hex');
 const maxBytes = 10 * 1024 * 1024;
-const platforms = new Set(['all', 'ps1', 'ps2', 'ps4', 'ps5', 'retro', 'switch']);
+const platforms = new Set(['all', 'ps1', 'ps2', 'ps3', 'ps4', 'ps5', 'retro', 'switch']);
 const hosts = new Set([
+  'api.nlib.cc',
+  'art.gametdb.com',
   'image.api.playstation.com',
   'thumbnails.libretro.com',
   'shared.akamai.steamstatic.com',
@@ -231,9 +233,11 @@ module.exports = function installCovers(app, helpers) {
     }
     return [];
   }
-  async function candidates(pkg, q, automatic = false) {
+  async function candidates(pkg, q, automatic = false, skipId = false) {
+    const direct = skipId ? [] : platformArtwork(pkg, q);
+    if (automatic && direct.length) return direct;
     const key = titleKey(q);
-    if (!key) return [];
+    if (!key) return direct;
     const exactTask = exactId(pkg, q).catch(() => []);
     const exact = automatic ? await exactTask : [];
     if (automatic && exact.length) return exact;
@@ -257,7 +261,7 @@ module.exports = function installCovers(app, helpers) {
       x.status === 'fulfilled' ? x.value : [],
     );
     const unique = new Map();
-    for (const item of [...known, ...remote]) {
+    for (const item of [...direct, ...known, ...remote]) {
       if (!safeImage(item.url) || unique.has(item.url)) continue;
       if (automatic && !item.exact && !matches(item)) continue;
       if (
@@ -277,13 +281,11 @@ module.exports = function installCovers(app, helpers) {
       res.set('Cache-Control', 'no-store');
       await handler(req, res);
     } catch (error) {
-      res
-        .status(400)
-        .json({
-          message: error.code
-            ? 'Could not save artwork. Check the source volume permissions.'
-            : error.message,
-        });
+      res.status(400).json({
+        message: error.code
+          ? 'Could not save artwork. Check the source volume permissions.'
+          : error.message,
+      });
     }
   };
   const consoleType = (req) => (req.query.console === 'ps5' ? 'ps5' : 'ps4');
@@ -340,7 +342,7 @@ module.exports = function installCovers(app, helpers) {
             if (state.stop) break;
             let data;
             try {
-              data = await fetchImage(choice.url);
+              data = await loadChoice(choice);
             } catch {
               status = 'failed';
               continue;
@@ -381,7 +383,12 @@ module.exports = function installCovers(app, helpers) {
       const items = [];
       for (const dir of getLibrary(consoleType(req)))
         for (const pkg of dir.pkgs) {
-          if (platform !== 'all' && platformOf(pkg) !== platform) continue;
+          if (
+            platform !== 'all' &&
+            platformOf(pkg) !== platform &&
+            !(platform === 'retro' && pkg.platform === 'retro')
+          )
+            continue;
           items.push({ pkg, keys: pkg.firstInFolder ? [pkg.coverKey, dir.coverKey] : [pkg.coverKey] });
         }
       job = {
@@ -400,5 +407,72 @@ module.exports = function installCovers(app, helpers) {
       void run(job, items);
     }),
   );
-  return { decorate };
+  function platformArtwork(pkg, q) {
+    const platform = platformOf(pkg);
+    if (!['ps3', 'switch'].includes(platform)) return [];
+    const fallback = q === pkg.coverQuery || q === pkg.searchTitle;
+    const source = [q, ...(fallback ? [pkg.name, pkg.root, pkg.ps3Serial] : [])].join(' ');
+    const pattern =
+      platform === 'ps3'
+        ? /(?:^|[^a-z0-9])((?:NP[A-Z]{2}|B[CL][A-Z]{2})[-_ ]?\d{5})(?!\d)/gi
+        : /(?:^|[^a-f0-9])(0100[a-f0-9]{12})(?![a-f0-9])/gi;
+    const ids = new Set(
+      Array.from(source.matchAll(pattern), (m) => m[1].toUpperCase().replace(/[-_ ]/g, '')),
+    );
+    if (ids.size !== 1) return [];
+    const [id] = ids;
+    const result = (source, url) => ({ title: q || id, source: source + ' · ' + id, url, exact: true });
+    if (platform === 'switch') return [result('Nlib', 'https://api.nlib.cc/nx/' + id + '/icon/512')];
+    const options = [
+      result(
+        'aldostools',
+        'https://raw.githubusercontent.com/aldostools/Resources/main/COV/' + id + '.JPG',
+      ),
+    ];
+    if (id.startsWith('B'))
+      options.push(
+        result(
+          'GameTDB',
+          'https://art.gametdb.com/ps3/cover/' +
+            ({ U: 'US', J: 'JA', E: 'EN' }[id[2]] || 'EN') +
+            '/' +
+            id +
+            '.jpg',
+        ),
+      );
+    return options;
+  }
+  // Many DLC packages share a title. Keep a bounded cache of validated artwork.
+  const recent = new Map();
+  async function loadChoice(choice) {
+    const old = recent.get(choice.url);
+    if (old && old.until > Date.now()) return old.bytes;
+    const bytes = await fetchImage(choice.url);
+    if (bytes.length <= 512 * 1024) {
+      if (recent.size >= 24) recent.delete(recent.keys().next().value);
+      recent.set(choice.url, { bytes, until: Date.now() + 300000 });
+    }
+    return bytes;
+  }
+  async function automaticCover(item) {
+    const direct = platformArtwork(item, item.searchTitle);
+    let error;
+    async function first(options) {
+      for (const choice of options) {
+        try {
+          return { ...choice, bytes: await loadChoice(choice) };
+        } catch (e) {
+          error = choice.source + ' — ' + e.message;
+        }
+      }
+    }
+    const match = await first(direct);
+    if (match) return match;
+    const options = await candidates(item, item.searchTitle, true, true);
+    return (
+      (await first(options.slice(0, 4))) || { url: null, reason: error || 'No exact artwork match' }
+    );
+  }
+
+  return { decorate, automaticCover };
 };

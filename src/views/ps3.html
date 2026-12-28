@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PS3 · PKG Sender</title>
+<link rel="stylesheet" href="/css/fontawesome.min.css">
+<link rel="stylesheet" href="/css/solid.min.css">
+<link rel="stylesheet" href="/css/desk.css?v=3">
+<link rel="stylesheet" href="/css/shell.css?v=3">
+<link rel="stylesheet" href="/css/interface.css?v=14">
+</head>
+<body class="portal" data-theme="pkgsender">
+<div class="workspace">
+{{{navigation}}}
+<main class="page desk manager">
+{{{mobileBar}}}
+<section class="hero managerHero">
+<div><p class="eyebrow"><i class="fa-solid fa-gamepad"></i> PlayStation 5 · PS5SX3</p>
+<h1>PS3 games</h1>
+<button class="hostChip" data-view="settings"><i class="fa-solid fa-sliders"></i><span id="hostLabel">Settings</span></button></div>
+<a class="btn green" href="/ps5#queue"><i class="fa-solid fa-list"></i> Send queue</a>
+</section>
+<div class="manageTabs" role="group" aria-label="PS3 views">
+<button data-view="remote" aria-pressed="true"><i class="fa-solid fa-gamepad"></i> On PS5</button>
+<button data-view="settings" aria-pressed="false"><i class="fa-solid fa-gear"></i> Settings</button>
+</div>
+<section data-pane="remote"><div class="remoteSwitch"><a class="btn secondary" href="/ps5/ps3"><i class="fa-solid fa-images"></i> Library &amp; covers</a>
+<div class="viewSwitch" role="group" aria-label="View on PS5">
+<button data-layout="list" aria-label="List view"><i class="fa-solid fa-list"></i> List</button>
+<button data-layout="grid" aria-label="Grid view"><i class="fa-solid fa-border-all"></i> Grid</button></div></div>
+<link rel="stylesheet" href="/css/display.css?v=15"><script defer src="/js/console-view.js?v=15"></script>
+<button class="btn secondary" id="ps3Scan"><i class="fa-solid fa-rotate"></i> Refresh</button>
+<p class="muted listHint">{{target}}</p><div id="ps3Remote" class="remote-list"></div>
+</section>
+<section data-pane="settings" class="panel manageForm" hidden>
+<input id="ps5Host" type="hidden" value="{{host}}">
+<h2>PS5SX3 destination</h2><p>{{target}}</p>
+<p class="help-box">Transfers copy files for PS5SX3. Open the emulator to import packages. Choose a matching RAP licence for your own package or leave it out. A disc transfer copies the complete folder containing PS3_GAME, including PS3_DISC.SFB when present.</p>
+<a class="btn secondary" href="/ps5#settings">Change shared PS5 address</a>
+</section>
+</main></div>
+<script src="/js/navigation.js?v=5"></script><script src="/js/interface.js?v=5"></script>
+<script src="/js/manager.js?v=14"></script><script src="/js/ps3.js?v=15"></script>
+</body></html>

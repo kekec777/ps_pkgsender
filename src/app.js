@@ -45,11 +45,16 @@ const ps2GamePath = path.resolve(
 const ps1GamePath = path.resolve(
   process.env.PS1_GAME_DIR || process.env.PS1_GAMES_DIR || './PS1Games'
 );
+const pspGamePath = path.resolve(process.env.PSP_GAME_DIR || '/pkg_sender/PSPGames');
+const pspGameExtensions = (process.env.PSP_GAME_EXTENSIONS || '.iso,.cso').split(',').map(item => item.trim().toLowerCase()).filter(Boolean);
+
 const retroGamePath = path.resolve(
   process.env.RETRO_GAME_DIR || process.env.RETRO_GAMES_DIR || './Retro'
 );
-const retroRemoteRoot = String(process.env.RETRO_REMOTE_ROOT || '/data/homebrew/PPSA99169/ROMS').replace(/\/+$/, '') || '/data/homebrew/PPSA99169/ROMS';
-const ps2GameRemoteRoot = String(process.env.PS2_GAME_REMOTE_ROOT || '/data/PCSX2/games').replace(/\/+$/, '') || '/data/PCSX2/games';
+let retroRemoteRoot = String(process.env.RETRO_REMOTE_ROOT || '/data/homebrew/PPSA99169/ROMS').replace(/\/+$/, '') || '/data/homebrew/PPSA99169/ROMS';
+let pspGameRemoteRoot = `${retroRemoteRoot}/psp`;
+let ps2GameRemoteRoot = `${retroRemoteRoot}/ps2`;
+const legacyPs2GameRemoteRoot = String(process.env.PCS2_GAME_REMOTE_ROOT || process.env.PS2_GAME_REMOTE_ROOT || '/data/PCSX2/games').replace(/\/+$/, '') || '/data/PCSX2/games';
 const pcsx2BiosRemoteDir = String(process.env.PCSX2_BIOS_REMOTE_DIR || '/data/PCSX2/bios').replace(/\/+$/, '') || '/data/PCSX2/bios';
 const ps5sx2UploadLimit = process.env.PS5SX2_UPLOAD_LIMIT || process.env.PCSX2_UPLOAD_LIMIT || '2gb';
 const ps5sx2UploadTempDir = path.resolve(
@@ -74,7 +79,7 @@ const retroGameExtensions = (process.env.RETRO_GAME_EXTENSIONS || '.zip,.7z,.nes
 const switchGamePath = path.resolve(
   process.env.SWITCH_GAME_DIR || process.env.NINTENDO_SWITCH_GAME_DIR || './SwitchGames'
 );
-const switchGameRemoteRoot = String(process.env.SWITCH_GAME_REMOTE_ROOT || process.env.PROSPEROEDEN_ROMS_DIR || '/data/prosperoeden/roms').replace(/\/+$/, '') || '/data/prosperoeden/roms';
+let switchGameRemoteRoot = String(process.env.SWITCH_GAME_REMOTE_ROOT || process.env.PROSPEROEDEN_ROMS_DIR || '/data/prosperoeden/roms').replace(/\/+$/, '') || '/data/prosperoeden/roms';
 const switchGameExtensions = (process.env.SWITCH_GAME_EXTENSIONS || '.nsp,.xci,.nsz,.xcz')
   .split(',')
   .map((item) => item.trim().toLowerCase())
@@ -309,7 +314,7 @@ function getPkgDisplayName(pkg) {
   const raw = String((pkg && (pkg.displayName || pkg.shortDisplayName || pkg.fileName || pkg.filename || pkg.name)) || 'Unknown');
   const platform = String((pkg && (pkg.platform || pkg.platformLabel)) || '').toLowerCase();
 
-  if (['ps2', 'switch', 'retro'].includes(platform)) {
+  if (['ps2', 'ps3', 'switch', 'retro'].includes(platform)) {
     return raw;
   }
 
@@ -390,7 +395,6 @@ function decodeHtmlEntities(value) {
 
 
 const app = express();
-let currentPS4ipadr = process.env.PS4IP || 'localhost';
 
 app.use(morgan('combined'));
 app.use(express.urlencoded({ extended: true }));
@@ -455,119 +459,170 @@ function makeSafeScriptJson(value) {
     .replace(/&/g, '\\u0026');
 }
 
-function getConsoleViewData(consoleType = 'ps4') {
-  const isPs5 = String(consoleType).toLowerCase() === 'ps5';
-  const label = isPs5 ? 'PS5' : 'PS4';
+const libraries = [
+  {
+    key: 'retro',
+    label: 'Retro',
+    url: '/ps5/retro',
+    icon: 'dice-d20',
+    detail: 'RetroArch · PS1 · PS2 · PSP',
+    sources: () => [retroGamePath, ps1GamePath, ps2GamePath, pspGamePath],
+  },
+  {
+    key: 'ps3',
+    label: 'PS3',
+    url: '/ps5/ps3',
+    icon: 'compact-disc',
+    detail: 'PS5SX3 · Discs and packages',
+    sources: () => [ps3Library.root],
+  },
+  {
+    key: 'ps4',
+    label: 'PS4',
+    url: '/ps4',
+    icon: 'gamepad',
+    detail: 'PS4 packages on PS5',
+    sources: () => [ps4PkgPath],
+  },
+  {
+    key: 'ps5',
+    label: 'PS5',
+    url: '/ps5',
+    icon: 'gamepad',
+    detail: 'Native PS5 packages',
+    sources: () => [ps5PkgPath],
+  },
+  {
+    key: 'switch',
+    label: 'Switch',
+    url: '/ps5/nintendoswitch',
+    icon: 'toggle-on',
+    detail: 'ProsperoEden · Switch games',
+    sources: () => [switchGamePath],
+  },
+];
+const paths = require('./library-paths')(
+  app,
+  {
+    retro: retroRemoteRoot,
+    switch: switchGameRemoteRoot,
+    ps3: '/data/homebrew/PPSA99303/rpcs3/games',
+    ps4: ['/user/app', '/mnt/ext1/user/app'],
+    ps5: ['/user/app', '/mnt/ext1/user/app'],
+  },
+  () => installQueue.some((job) => ['running', 'queued'].includes(job.status)),
+  (roots) => {
+    retroRemoteRoot = roots.retro;
+    switchGameRemoteRoot = roots.switch;
+    ps2GameRemoteRoot = roots.retro + '/ps2';
+    pspGameRemoteRoot = roots.retro + '/psp';
+  },
+);
 
-  const config = {
-    type: isPs5 ? 'ps5' : 'ps4',
-    label,
-    ipApi: isPs5 ? '/api/ps5ip' : '/api/ps4ip',
-    ipFieldName: isPs5 ? 'newPS5ipadr' : 'newPS4ipadr',
-    installApi: isPs5 ? '/api/ps5/install' : '/install',
-    installLabel: isPs5 ? 'Install to PS5' : 'Install to PS4'
-  };
-
-  return {
-    isPs4: !isPs5,
-    isPs5,
-    pageTitle: `${label} PKG Sender`,
-    consoleBadge: `${label} PKG Sender`,
-    consoleTitle: `${label} package library`,
-    consoleDescription: isPs5
-      ? 'Browse PS4-compatible packages, native PS5 packages, PS2 games for PCSX2, Nintendo Switch games for ProsperoEden, and Retro games for RetroArch.'
-      : 'Browse only PS4-compatible packages and send install requests to your PS4 without leaving the page.',
-    consoleTargetLabel: 'Target console',
-    consoleIpTitle: `${label} IP address`,
-    consoleIpPlaceholder: isPs5 ? '192.168.1.110' : '192.168.1.50',
-    currentConsoleLabel: label,
-    ipInputName: config.ipFieldName,
-    ipApi: config.ipApi,
-    installAction: config.installApi,
-    installButtonLabel: config.installLabel,
-    otherConsoleUrl: isPs5 ? '/ps4' : '/ps5',
-    otherConsoleLabel: isPs5 ? 'Open PS4 library' : 'Open PS5 library',
-    consoleSelectUrl: '/',
-    ps4LibraryUrl: '/ps4',
-    ps5LibraryUrl: '/ps5',
-    consoleToolsUrl: '/ps5/tools',
-    libraryModeLabel: isPs5 ? 'PS5 view: PS4 + PS5 packages + PS2 + Nintendo Switch + Retro games' : 'PS4 view: PS4 packages only',
-    consoleConfigJson: makeSafeScriptJson(config),
-    ps5Host: currentPS5ipadr,
-    ps5RelapseUrl: '/ps5/relapse/',
-    ps5ToolsUrl: '/ps5/tools',
-    ps5PayloadsUrl: '/ps5/payloads',
-    ps5HomebrewUrl: '/ps5/homebrew',
-    nintendoSwitchUrl: '/ps5/nintendoswitch',
-    ps5sx2Url: '/ps5/ps5sx2',
-    ps5RetroUrl: '/ps5/retro',
-    ps5LinksUrl: '/ps5/links',
-    ps5UploadUrl: '/ps5upload'
-  };
-}
-
-
-function getRequestedConsoleType(req) {
-  const value = String(req.query?.console || req.body?.console || req.query?.platform || req.body?.platform || 'ps4').toLowerCase();
-  return value === 'ps5' ? 'ps5' : 'ps4';
-}
-
-function renderPackageLibrary(req, res, next, consoleType = 'ps4') {
+function renderPackageLibrary(req, res, next, initialPlatform) {
   try {
-    const isPs5View = String(consoleType).toLowerCase() === 'ps5';
-
-    const dirs = flattenPkgs(getPkgsForConsole(consoleType));
-    const ps4Dirs = flattenPkgs(getPkgsFromRoot(ps4PkgPath, 'PS4', false));
-    const ps5Dirs = flattenPkgs(getPkgsFromRoot(ps5PkgPath, 'PS5', false));
-    const ps2Dirs = isPs5View ? flattenPkgs(getPs2GamesFromRoot(ps2GamePath, true)) : [];
-    const switchDirs = isPs5View ? flattenPkgs(getSwitchGamesFromRoot(switchGamePath, true)) : [];
-    const retroDirs = isPs5View ? flattenPkgs(getRetroGamesForLibrary(true)) : [];
-
-    const totalPkgs = dirs.reduce((sum, dir) => sum + dir.count, 0);
-    const ps4PackageCount = ps4Dirs.reduce((sum, dir) => sum + dir.count, 0);
-    const ps5PackageCount = ps5Dirs.reduce((sum, dir) => sum + dir.count, 0);
-    const ps2GameCount = ps2Dirs.reduce((sum, dir) => sum + dir.count, 0);
-    const switchGameCount = switchDirs.reduce((sum, dir) => sum + dir.count, 0);
-    const retroGameCount = retroDirs.reduce((sum, dir) => sum + dir.count, 0);
-
-    const totalBytes = dirs.reduce((sum, dir) => sum + dir.bytes, 0);
-    const ps4Bytes = ps4Dirs.reduce((sum, dir) => sum + dir.bytes, 0);
-    const ps5Bytes = ps5Dirs.reduce((sum, dir) => sum + dir.bytes, 0);
-    const ps2Bytes = ps2Dirs.reduce((sum, dir) => sum + dir.bytes, 0);
-    const switchBytes = switchDirs.reduce((sum, dir) => sum + dir.bytes, 0);
-    const retroBytes = retroDirs.reduce((sum, dir) => sum + dir.bytes, 0);
-
+    const lib = libraries.find((item) => item.key === initialPlatform);
+    const dirs = flattenPkgs(scanLibraries(initialPlatform));
+    for(const dir of dirs)for(const pkg of dir.pkgs){
+      try{pkg.installedKey=initialPlatform==='switch'?getSwitchRemotePath(pkg.filepath):initialPlatform==='retro'?getRetroRemotePath(pkg.filepath):initialPlatform==='ps3'?pkg.ps3Serial:extractTitleId(pkg.name)||extractTitleId(pkg.root);}catch{pkg.installedKey=''}
+    }
+    const totalBytes = dirs.reduce((sum, d) => sum + d.bytes, 0);
+    const native = ['ps4', 'ps5'].includes(initialPlatform);
+    const config = {
+      type: 'ps5',
+      label: 'PS5',
+      ipApi: '/api/ps5ip',
+      ipFieldName: 'newPS5ipadr',
+      installApi: '/api/ps5/install',
+      installLabel: 'Install to PS5',
+    };
     res.render('index', {
-      ...getConsoleViewData(consoleType),
-      navigation: navigation(consoleType), mobileBar,
+      navigation: navigation(initialPlatform),
+      mobileBar,
+      initialPlatform,
+      pageTitle: lib.label + ' · PKG Sender',
+      label: lib.label,
+      detail: lib.detail,
+      native,
+      manageUrl: native ? '' : lib.url + '/console',
+      sources: lib.sources(),
+      destination: native ? paths.current[initialPlatform].join(" · ") : paths.current[initialPlatform],
+      scanJson:native?JSON.stringify(paths.current[initialPlatform]):"",
+      defaultsJson:native?JSON.stringify(paths.defaults[initialPlatform]):"",
+      defaultPath: paths.defaults[initialPlatform],
+      ps3Page: initialPlatform==='ps3',
+      showAddress: initialPlatform === 'ps5',
+      retro: initialPlatform === 'retro',
+      consoleIpTitle: 'Shared PS5 address',
+      consoleIpPlaceholder: '192.168.1.110',
+      ipInputName: config.ipFieldName,
+      installAction: config.installApi,
+      consoleConfigJson: makeSafeScriptJson(config),
       dirs,
-      hasDirs: dirs.length > 0,
+      hasDirs: !!dirs.length,
       totalDirs: dirs.length,
-      totalPkgs,
-      ps4PackageCount,
-      ps5PackageCount,
-      ps2GameCount,
-      switchGameCount,
-      retroGameCount,
-      showPs5PackageCount: isPs5View,
-      showPs2GameCount: isPs5View,
-      showSwitchGameCount: isPs5View,
-      showRetroGameCount: isPs5View,
-      showPs5Size: isPs5View,
-      showPs2Size: isPs5View,
-      showSwitchSize: isPs5View,
-      showRetroSize: isPs5View,
-      ps4Size: formatDashboardSize(ps4Bytes),
-      ps5Size: formatDashboardSize(ps5Bytes),
-      ps2Size: formatDashboardSize(ps2Bytes),
-      switchSize: formatDashboardSize(switchBytes),
-      retroSize: formatDashboardSize(retroBytes),
-      totalSize: formatDashboardSize(totalBytes)
+      totalPkgs: dirs.reduce((sum, d) => sum + d.count, 0),
+      totalBytes,
+      totalSize: formatDashboardSize(totalBytes),
     });
   } catch (error) {
     next(error);
   }
 }
+
+app.get('/', (req, res) => {
+  const cards = libraries.map((lib) => {
+    try {
+      const files = Object.values(scanLibraries(lib.key)).flat();
+      return {
+        ...lib,
+        count: files.length,
+        unit: files.length === 1 ? 'item' : 'items',
+        size: files.some((f) => f.disc)
+          ? 'Includes disc folders'
+          : formatDashboardSize(files.reduce((sum, f) => sum + f.bytes, 0)),
+      };
+    } catch (error) {
+      console.warn(error.message);
+      return { ...lib, count: '—', size: 'Scan unavailable' };
+    }
+  });
+  res.render('home', {
+    navigation: navigation('home'),
+    mobileBar,
+    cards,
+    host: currentPS5ipadr || 'Set PS5 address',
+    pending: installQueue.filter((job) => ['queued', 'running'].includes(job.status)).length,
+    relapseAvailable: fs.existsSync(ps5RelapseDir),
+  });
+});
+for (const lib of libraries) {
+  app.get(lib.url, (req, res, next) => renderPackageLibrary(req, res, next, lib.key));
+}
+
+require('./game-inventory')(app,{
+  address:()=>getPs5RemoteHost(),roots:()=>paths.current,
+  busy:()=>installQueue.some(job=>['queued','running'].includes(job.status)),
+  list:ps5UploadListDir,request:ps5UploadFetchJson,remove:ps5UploadDeletePath,
+  async sfo(addr,filename){
+    const query=new URLSearchParams({addr,path:filename});
+    const response=await fetchWithTimeout(ps5UploadInternalUrl+'/api/ps5/fs/get?'+query,{redirect:'error',headers:{Range:'bytes=0-131071'}},10000);
+    if(!response.ok)throw Error('Metadata unavailable');
+    const data=Buffer.from(await response.arrayBuffer());
+    if(data.length>131072)throw Error('Unexpected game metadata size');
+    return data;
+  },
+  async roms(key,addr,root){
+    const retro=key==='retro';
+    const files=await ps5UploadListRemoteFiles(addr,root,retro?getRetroRemoteAllowedExtensions():switchGameExtensions,retro?6:5,true);
+    for(const file of files){
+      file.relative=file.path.slice(root.length+1);
+      if(retro)file.system=file.relative.includes('/')?file.relative.split('/')[0].toUpperCase():'ROMs';
+    }
+    return attachGameImages(files.sort((a,b)=>(a.system||'').localeCompare(b.system||'')||a.name.localeCompare(b.name)),key);
+  }
+});
+
 
 function getInstallQueuePosition(jobId) {
   const active = installQueue.filter((job) => ['queued', 'running'].includes(job.status));
@@ -627,6 +682,7 @@ function enqueueInstallJob(jobInput) {
   const job = {
     id: `job-${Date.now()}-${installQueueSeq += 1}`,
     consoleType: jobInput.consoleType,
+    ps3: jobInput.ps3,
     filepath: jobInput.filepath,
     title: jobInput.title || path.basename(jobInput.filepath || 'Package'),
     platformLabel: jobInput.platformLabel || String(jobInput.consoleType || '').toUpperCase(),
@@ -651,6 +707,7 @@ function enqueueInstallJob(jobInput) {
 }
 
 async function runInstallQueueJob(job) {
+  if (job.consoleType === 'ps3') return ps3Library.transfer(job);
   if (job.consoleType === 'switch') {
     const result = await ps5UploadUploadSwitchGame(job.filepath, job.host || currentPS5ipadr, (status, message) => {
       job.message = message;
@@ -660,17 +717,8 @@ async function runInstallQueueJob(job) {
     return result;
   }
 
-  if (job.consoleType === 'retro') {
+  if (job.consoleType === 'retro' || job.consoleType === 'ps2') {
     const result = await ps5UploadUploadRetroGame(job.filepath, job.host || currentPS5ipadr, (status, message) => {
-      job.message = message;
-      job.result = status;
-    });
-    job.url = result.remotePath || '';
-    return result;
-  }
-
-  if (job.consoleType === 'ps2') {
-    const result = await ps5UploadUploadPs2Game(job.filepath, job.host || currentPS5ipadr, (status, message) => {
       job.message = message;
       job.result = status;
     });
@@ -693,9 +741,7 @@ async function runInstallQueueJob(job) {
     return ps5InstallUrl(job.host || currentPS5ipadr, pkgUrl, job.port || ps5DpiPort);
   }
 
-  const result = await ps4Install(job.filepath);
-  job.url = result.url || '';
-  return result;
+  throw new Error('Unsupported send target.');
 }
 
 async function processInstallQueue() {
@@ -714,7 +760,7 @@ async function processInstallQueue() {
         ? `Uploading ${job.title} to ProsperoEden roms`
         : (job.consoleType === 'retro'
           ? `Uploading ${job.title} to RetroArch ROMs`
-          : (job.consoleType === 'ps2' ? `Uploading ${job.title} to PCSX2 games` : `Sending ${job.title} to ${String(job.consoleType || '').toUpperCase()}`));
+          : (job.consoleType === 'ps2' ? `Uploading ${job.title} to RetroArch ROMs` : `Sending ${job.title} to ${String(job.consoleType || '').toUpperCase()}`));
 
       try {
         const result = await runInstallQueueJob(job);
@@ -739,36 +785,6 @@ async function processInstallQueue() {
     installQueueProcessing = false;
   }
 }
-
-
-
-app.get('/', (req, res) => {
-  res.render('home', { navigation: navigation('home'), mobileBar, dpiPort: ps5DpiPort, relapseAvailable: fs.existsSync(ps5RelapseDir) });
-});
-
-app.get('/ps4', (req, res, next) => {
-  renderPackageLibrary(req, res, next, 'ps4');
-});
-
-app.get('/ps5', (req, res, next) => {
-  renderPackageLibrary(req, res, next, 'ps5');
-});
-
-app.get('/api/ps4ip', (req, res) => {
-  res.json({ variable: currentPS4ipadr });
-});
-
-app.post('/api/ps4ip', (req, res) => {
-  const newPS4ipadr = String(req.body.newPS4ipadr || '').trim();
-
-  if (!isValidHost(newPS4ipadr)) {
-    return res.status(400).json({ message: 'Invalid PS4 IP/host' });
-  }
-
-  currentPS4ipadr = newPS4ipadr;
-  res.json({ message: 'PS4 IP address updated', variable: currentPS4ipadr });
-});
-
 
 
 
@@ -1270,7 +1286,7 @@ app.post('/api/ps5/homebrew/apps/:folder/delete-remote', async (req, res) => {
 });
 
 
-app.get('/ps5/nintendoswitch', (req, res) => {
+app.get('/ps5/nintendoswitch/console', (req, res) => {
   res.type('html').send(renderProsperoEdenPage());
 });
 
@@ -1282,7 +1298,8 @@ app.get('/ps5/ps5sx2', (req, res) => {
   res.type('html').send(renderPs5sx2Page());
 });
 
-app.get('/ps5/retro', (req, res) => {
+
+app.get('/ps5/retro/console', (req, res) => {
   res.type('html').send(renderRetroManagerPage());
 });
 
@@ -1399,6 +1416,44 @@ app.post('/api/ps5/retro/games/delete', express.json(), async (req, res) => {
   } catch (error) {
     res.status(400).json({ ok: false, message: error.message });
   }
+});
+
+
+function ps3Item(game) {
+  const disc = game.type === 'Disc';
+  const title = game.bundleTitle || (disc ? game.name : path.parse(game.name).name);
+  const root = 'PS3 / ' + title;
+  const imgname = resolveExistingCoverFilename(coverImagesPath, 'ps3-' + game.id + '.jpg');
+  const nativeImage = game.cover.startsWith('/api/') || imageExistsWithLegacyAlias(coverImagesPath,getCoverImageNameForFile(game.name));
+  return {
+    name:game.name, displayName:game.bundleTitle || game.name, root, dir:game.parts ? game.parts.length+' packages · '+game.relative : game.relative, relativePath:game.relative,
+    ps3Serial:game.extra?'':game.serial||(!disc&&ps3Library.packageTitleId(game.relative)), extras:game.parts?.filter(p=>p.extra),hasExtras:game.parts?.some(p=>p.extra),
+    ps3Parts:game.parts?.map(p=>p.name).join('|'),
+    platform:'ps3',platformLabel:'PS3',actionType:'ps3-transfer',actionIcon:'fa-upload',actionLabel:game.parts?.some(p=>p.extra)?'Install all ('+game.parts.length+')':game.parts?'Transfer all ('+game.parts.length+')':'Transfer',
+    ps3Id:game.id, ps3Package:!disc, disc, match:game.match || '', conflict:game.conflict,
+    size:game.size || 'Measuring…',bytes:game.bytes || 0,
+    searchText:['PS3',game.type,game.relative,...(game.parts||[]).map(p=>p.name)].join(' '),
+    imgname, nativeImage, imgUrl:nativeImage ? game.cover : encodePublicImageUrl('images',imgname)
+  };
+}
+function ps3Games() {
+  const map=Object.create(null);
+  try{
+    for(const game of ps3Library.catalogue().games){
+      const item=ps3Item(game);
+      (map[item.root] ||= []).push(item);
+    }
+  }catch(error){if(error.code!=='ENOENT') console.warn('PS3 scan failed',error.message);}
+  return map;
+}
+
+const ps3Library = require('./ps3-library')(app, {
+  target:()=>paths.current.ps3,
+  selectedCover:game=>{const pkg=ps3Item(game);return coverPicker.decorate({pkgs:[pkg],root:pkg.root}).pkgs[0].imgUrl;},
+  navigation, mobileBar, host: () => currentPS5ipadr, list: ps5UploadListDir, address: normalizePs5UploadAddr,
+  transfer: ps5UploadTransferFile, mkdir: ps5UploadMkdirp, request: ps5UploadFetchJson, poll: ps5UploadPollJob,
+  timeout: ps5UploadInstallTimeoutMs, format: formatDashboardSize, enqueue: enqueueInstallJob,
+  jobs: () => installQueue, cover: name => encodePublicImageUrl('images', getCoverImageNameForFile(name))
 });
 
 app.get('/ps5/payloads', (req, res) => {
@@ -1817,7 +1872,7 @@ app.get('/ps5/helper', (req, res) => {
 });
 
 const coverPicker = require('./cover-picker')(app, {
-  getLibrary: type => flattenPkgs(getPkgsForConsole(type)),
+  getLibrary: () => flattenPkgs(scanLibraries()),
   platformOf: getCoverPlatform,
   systemOf: getLibretroCoverSystem,
   regionScore: coverRegionScore,
@@ -1831,9 +1886,10 @@ const coverPicker = require('./cover-picker')(app, {
 
 app.get('/api/covers/missing', (req, res, next) => {
   try {
-    const consoleType = getRequestedConsoleType(req);
-    const dirs = flattenPkgs(getPkgsForConsole(consoleType));
-    const missing = getMissingCovers(dirs, req.query.platform || 'all');
+    const consoleType = 'ps5';
+    const platform=req.query.platform||'all';
+    const dirs = flattenPkgs(scanLibraries(['switch','ps3'].includes(platform)?platform:undefined));
+    const missing = getMissingCovers(dirs, platform);
 
     res.json({
       console: consoleType,
@@ -1870,14 +1926,14 @@ function buildCoverDownloadResponse(checked, results = []) {
   };
 }
 
-async function runMissingCoverDownload(onProgress = null, consoleType = 'ps4', platformFilter = 'all') {
+async function runMissingCoverDownload(onProgress = null, consoleType = 'ps5', platformFilter = 'all') {
   const emit = (payload) => {
     if (typeof onProgress === 'function') {
       onProgress(payload);
     }
   };
 
-  const dirs = flattenPkgs(getPkgsForConsole(consoleType));
+  const dirs = flattenPkgs(scanLibraries(['switch','ps3'].includes(platformFilter)?platformFilter:undefined));
   const missing = getMissingCovers(dirs, platformFilter);
 
   emit({
@@ -2040,7 +2096,7 @@ async function runMissingCoverDownload(onProgress = null, consoleType = 'ps4', p
 
     try {
       const targetDir = item.type === 'thumbnail' ? thumbnailImagesPath : coverImagesPath;
-      const savedAs = await downloadImageToFolder(lookup.url, item.targetName, targetDir);
+      const savedAs = lookup.bytes ? saveArtwork(lookup.bytes,item.targetName,targetDir) : await downloadImageToFolder(lookup.url, item.targetName, targetDir);
 
       resultItem = {
         package: item.package || item.name,
@@ -2155,7 +2211,7 @@ async function runMissingCoverDownload(onProgress = null, consoleType = 'ps4', p
 
 app.post('/api/covers/download-missing', async (req, res) => {
   try {
-    const consoleType = getRequestedConsoleType(req);
+    const consoleType = 'ps5';
     const result = await runMissingCoverDownload(null, consoleType, req.query.platform || 'all');
     res.json({ ...result, console: consoleType });
   } catch (error) {
@@ -2191,7 +2247,7 @@ app.get('/api/covers/download-missing/stream', async (req, res) => {
   };
 
   try {
-    const consoleType = getRequestedConsoleType(req);
+    const consoleType = 'ps5';
     await runMissingCoverDownload(send, consoleType, req.query.platform || 'all');
   } catch (error) {
     send({ kind: 'error', message: error.message });
@@ -2211,11 +2267,11 @@ app.get('/api/install-queue', (req, res) => {
 app.post('/api/install-queue/addons', (req, res) => {
   try {
     const { consoleType, base, files } = req.body || {};
-    if (!['ps4', 'ps5'].includes(consoleType) || !Array.isArray(files) || !files.length) {
-      throw new Error('Choose a console and at least one add-on.');
+    if (consoleType !== 'ps5' || !Array.isArray(files) || !files.length) {
+      throw new Error('Choose at least one add-on for PS5.');
     }
-    const host = consoleType === 'ps5' ? currentPS5ipadr : '';
-    if (consoleType === 'ps5' && !isValidHost(host)) throw new Error('Set the PS5 address first.');
+    const host = currentPS5ipadr;
+    if (!isValidHost(host)) throw new Error('Set the PS5 address first.');
     const check = (file) => {
       if (typeof file !== 'string') throw new Error('Invalid package name.');
       const filepath = resolvePkgPathForConsole(file, consoleType);
@@ -2256,32 +2312,7 @@ app.post('/api/install-queue/clear-completed', (req, res) => {
   res.json(getInstallQueueSnapshot());
 });
 
-app.post('/install', async (req, res) => {
-  try {
-    const filepath = resolvePkgPath(req.body.filepath);
-    const info = getPkgLibraryInfo(filepath);
-    const job = enqueueInstallJob({
-      consoleType: 'ps4',
-      filepath,
-      title: path.basename(filepath),
-      platformLabel: info?.platformLabel || 'PS4'
-    });
 
-    const position = getInstallQueuePosition(job.id);
-
-    res.status(202).json({
-      ok: true,
-      queued: true,
-      job: getPublicInstallJob(job),
-      queue: getInstallQueueSnapshot(),
-      message: position > 1
-        ? `Queued for PS4 at position ${position}`
-        : `Queued for PS4 and starting now`
-    });
-  } catch (error) {
-    res.status(400).json({ message: error.message });
-  }
-});
 
 app.use((err, req, res, next) => {
   console.error(err);
@@ -2289,10 +2320,12 @@ app.use((err, req, res, next) => {
 });
 
 app.listen(port, () => {
-  console.log(`PS4/PS5 PKG sender listening on port ${port} serving files from ${staticFilesPath}`);
+  console.log(`PS5 PKG sender listening on port ${port} serving files from ${staticFilesPath}`);
   console.log(`PS5 Relapse static path: ${ps5RelapseDir}`);
   console.log(`PS5 payload directory: ${ps5PayloadDir}`);
   console.log(`PS5 homebrew directory: ${ps5HomebrewDir}`);
+  console.log(`PSP games directory: ${pspGamePath}`);
+  console.log(`PSP games remote root: ${pspGameRemoteRoot}`);
   console.log(`PS2 games directory: ${ps2GamePath}`);
   console.log(`PS2 games remote root: ${ps2GameRemoteRoot}`);
   console.log(`PCSX2 BIOS remote dir: ${pcsx2BiosRemoteDir}`);
@@ -2332,13 +2365,13 @@ function flattenPkgs(pkgs) {
         id: crypto.randomUUID(),
         root,
         count: rootPkgs.length,
-        unitLabel: ['ps2', 'switch', 'retro'].includes(String(firstPkg.platform || firstPkg.platformLabel || '').toLowerCase()) ? 'game' : 'pkg',
+        unitLabel: ['ps2','ps3', 'switch', 'retro'].includes(String(firstPkg.platform || firstPkg.platformLabel || '').toLowerCase()) ? 'game' : 'pkg',
         platformLabel: firstPkg.platformLabel || 'PS4',
         platform: String(firstPkg.platform || firstPkg.platformLabel || 'ps4').toLowerCase(),
         bytes,
         folderImgname: firstPkg.imgname,
         folderThumbname,
-        folderThumbUrl: encodePublicImageUrl('thumbnail', visibleThumb),
+        folderThumbUrl: (firstPkg.platform === 'ps3'||(firstPkg.platform==='switch'&&!imageExistsWithLegacyAlias(thumbnailImagesPath,visibleThumb))) ? firstPkg.imgUrl : encodePublicImageUrl('thumbnail', visibleThumb),
         folderFallbackThumbUrl: firstPkg.imgUrl || encodePublicImageUrl('images', firstPkg.imgname || 'folder.png'),
         pkgs: rootPkgs
       });
@@ -2346,20 +2379,13 @@ function flattenPkgs(pkgs) {
 }
 
 
-function getPkgsForConsole(consoleType = 'ps4') {
-  const isPs5 = String(consoleType).toLowerCase() === 'ps5';
-
-  if (isPs5) {
-    return mergePkgMaps(
-      getPkgsFromRoot(ps4PkgPath, 'PS4', true),
-      getPkgsFromRoot(ps5PkgPath, 'PS5', true),
-      getPs2GamesFromRoot(ps2GamePath, true),
-      getSwitchGamesFromRoot(switchGamePath, true),
-      getRetroGamesForLibrary(true)
-    );
-  }
-
-  return getPkgsFromRoot(ps4PkgPath, 'PS4', false);
+function scanLibraries(platform) {
+  const scans = {
+    retro:()=>getRetroGamesForLibrary(true), ps3:ps3Games,
+    ps4:()=>getPkgsFromRoot(ps4PkgPath,'PS4',true), ps5:()=>getPkgsFromRoot(ps5PkgPath,'PS5',true),
+    switch:()=>getSwitchGamesFromRoot(switchGamePath,true)
+  };
+  return platform ? scans[platform]() : mergePkgMaps(...Object.values(scans).map(scan=>scan()));
 }
 
 function mergePkgMaps(...maps) {
@@ -2375,9 +2401,7 @@ function mergePkgMaps(...maps) {
   return merged;
 }
 
-function getPkgs() {
-  return getPkgsFromRoot(ps4PkgPath, 'PS4', false);
-}
+
 
 function getPkgsFromRoot(rootPath, platform = 'PS4', prefixRoot = false) {
   const filelist = {};
@@ -2476,8 +2500,8 @@ function getPs2GamesFromRoot(rootPath, prefixRoot = false) {
       const fileBaseName = path.parse(name).name;
       const dirname = relativeDir === '.' ? fileBaseName : relativeDir;
 
-      const rawRoot = relativeDir === '.' ? fileBaseName : (dirname.split(path.sep)[0] || fileBaseName || 'PS2');
-      const root = prefixRoot ? `${platformLabel} / ${rawRoot}` : rawRoot;
+      const rawRoot = 'PS2';
+      const root = prefixRoot ? 'Retro / PS2' : rawRoot;
 
       if (!filelist[root]) filelist[root] = [];
 
@@ -2488,7 +2512,7 @@ function getPs2GamesFromRoot(rootPath, prefixRoot = false) {
         root: rawRoot,
         displayRoot: root,
         name,
-        platform: 'ps2',
+        platform: 'retro',
         platformLabel,
         libraryRoot: basePath,
         pkgUrlPrefix: 'ps2',
@@ -2496,10 +2520,11 @@ function getPs2GamesFromRoot(rootPath, prefixRoot = false) {
         imgUrl: encodePublicImageUrl('images', getCoverImageNameForFile(filepath)),
         size: formatFileSize(stat.size),
         bytes: stat.size,
-        actionType: 'ps2-upload',
-        actionLabel: 'Upload to PCSX2',
+        actionType: 'retro-upload',
+        actionLabel: 'Upload to RetroArch',
         actionIcon: 'fa-upload',
-        searchText: `${platformLabel} ${root} ${dirname} ${name}`.toLowerCase()
+        retroSystem: 'ps2',
+        searchText: `Retro PS2 PlayStation 2 ${root} ${dirname} ${name}`.toLowerCase()
       });
     });
   }
@@ -2665,6 +2690,9 @@ const retroSystemFolderAliases = new Map(Object.entries({
   'playstation 1': 'psx',
   'sony playstation': 'psx',
   'sony - playstation': 'psx',
+  'ps2': 'ps2',
+  'playstation 2': 'ps2',
+  'sony - playstation 2': 'ps2',
   'psp': 'psp',
   'playstation portable': 'psp',
   'sony - playstation portable': 'psp',
@@ -2816,6 +2844,71 @@ function getPs1GamesFromRoot(rootPath, prefixRoot = false) {
   return filelist;
 }
 
+function getPspGamesFromRoot(rootPath, prefixRoot = false) {
+  const filelist = {};
+  const basePath = path.resolve(rootPath);
+  const platformLabel = 'PSP';
+
+  if (!fs.existsSync(basePath)) {
+    return filelist;
+  }
+
+  function walkSync(dir) {
+    const files = fs.readdirSync(dir, { withFileTypes: true });
+
+    files.forEach((file) => {
+      const filepath = path.join(dir, file.name);
+
+      if (file.isDirectory()) {
+        walkSync(filepath);
+        return;
+      }
+
+      if (!file.isFile() || !pspGameExtensions.includes(path.extname(file.name).toLowerCase())) {
+        return;
+      }
+
+      const stat = fs.statSync(filepath);
+      const relativePath = path.relative(basePath, filepath);
+      const relativeDir = path.dirname(relativePath);
+      const name = path.basename(filepath);
+      const fileBaseName = path.parse(name).name;
+      const dirname = relativeDir === '.' ? fileBaseName : relativeDir;
+
+      // Group PSP images under one Retro accordion.
+      const rawRoot = 'PSP';
+      const root = prefixRoot ? 'Retro / PSP' : rawRoot;
+
+      if (!filelist[root]) filelist[root] = [];
+
+      filelist[root].push({
+        filepath,
+        relativePath,
+        dir: dirname,
+        root: rawRoot,
+        displayRoot: root,
+        name,
+        platform: 'retro',
+        platformLabel,
+        libraryRoot: basePath,
+        pkgUrlPrefix: 'psp',
+        imgname: getCoverImageNameForFile(filepath),
+        imgUrl: encodePublicImageUrl('images', getCoverImageNameForFile(filepath)),
+        size: formatFileSize(stat.size),
+        bytes: stat.size,
+        actionType: 'retro-upload',
+        actionLabel: 'Upload to RetroArch',
+        actionIcon: 'fa-upload',
+        retroSystem: 'psp',
+        searchText: `Retro PSP PlayStation Portable RetroArch ${root} ${dirname} ${name}`.toLowerCase()
+      });
+    });
+  }
+
+  walkSync(basePath);
+  return filelist;
+}
+
 function getRetroGamesFromRoot(rootPath, prefixRoot = false) {
   const filelist = {};
   const basePath = path.resolve(rootPath);
@@ -2885,6 +2978,8 @@ function getRetroGamesFromRoot(rootPath, prefixRoot = false) {
 function getRetroGamesForLibrary(prefixRoot = false) {
   return mergePkgMaps(
     getPs1GamesFromRoot(ps1GamePath, prefixRoot),
+    getPs2GamesFromRoot(ps2GamePath, prefixRoot),
+    getPspGamesFromRoot(pspGamePath, prefixRoot),
     getRetroGamesFromRoot(retroGamePath, prefixRoot)
   );
 }
@@ -2894,9 +2989,10 @@ function getPkgLibraryInfo(filepath) {
   const candidates = [
     { root: ps4PkgPath, platform: 'ps4', platformLabel: 'PS4' },
     { root: ps5PkgPath, platform: 'ps5', platformLabel: 'PS5' },
-    { root: ps2GamePath, platform: 'ps2', platformLabel: 'PS2' },
+    { root: ps2GamePath, platform: 'retro', platformLabel: 'PS2', retroType: 'ps2' },
     { root: switchGamePath, platform: 'switch', platformLabel: 'Switch' },
     { root: ps1GamePath, platform: 'retro', platformLabel: 'PS1 Retro', retroType: 'ps1' },
+    { root: pspGamePath, platform: 'retro', platformLabel: 'PSP', retroType: 'psp' },
     { root: retroGamePath, platform: 'retro', platformLabel: 'Retro', retroType: 'retro' }
   ];
 
@@ -2916,21 +3012,17 @@ function getPkgLibraryInfo(filepath) {
   return null;
 }
 
-function resolvePkgPathForConsole(filepath, consoleType = 'ps4') {
+function resolvePkgPathForConsole(filepath, consoleType = 'ps5') {
   const requestedPath = path.resolve(String(filepath || ''));
   const info = getPkgLibraryInfo(requestedPath);
-  const targetConsole = String(consoleType || 'ps4').toLowerCase();
+  if (consoleType !== 'ps5') throw new Error('Unsupported send target.');
 
   if (!info) {
     throw new Error('Invalid package path');
   }
 
-  if (targetConsole === 'ps4' && info.platform !== 'ps4') {
-    throw new Error('PS4 view can only install packages from PS4Games');
-  }
-
-  if (targetConsole === 'ps5' && !['ps4', 'ps5', 'ps2', 'switch', 'retro'].includes(info.platform)) {
-    throw new Error('PS5 view can only use packages from PS4Games/PS5Games, PS2 games from PS2Games, Switch games from SwitchGames, or Retro games from PS1Games/Retro');
+  if (!['ps4', 'ps5', 'ps2', 'switch', 'retro'].includes(info.platform)) {
+    throw new Error('PS5 view can only use packages from PS4Games/PS5Games, PS2 games from PS2Games, Switch games from SwitchGames, or Retro games from PS1Games/PSPGames/Retro');
   }
 
   if (!fs.existsSync(requestedPath)) {
@@ -2950,6 +3042,12 @@ function resolvePkgPathForConsole(filepath, consoleType = 'ps4') {
       if (!isPs1GameFile(requestedPath)) {
         throw new Error(`Unsupported PS1 game file type. Allowed: ${ps1GameExtensions.join(', ')}`);
       }
+    } else if (info.retroType === 'ps2') {
+      if (!isPs2GameFile(requestedPath)) throw new Error(`Unsupported PS2 game file type. Allowed: ${ps2GameExtensions.join(', ')}`);
+      if (!fs.statSync(requestedPath).isFile() || !fs.realpathSync(requestedPath).startsWith(fs.realpathSync(ps2GamePath) + path.sep)) throw new Error('Invalid PS2 game file');
+    } else if (info.retroType === 'psp') {
+      if (!pspGameExtensions.includes(path.extname(requestedPath).toLowerCase())) throw new Error('Unsupported PSP game file type');
+      if (!fs.statSync(requestedPath).isFile() || !fs.realpathSync(requestedPath).startsWith(fs.realpathSync(pspGamePath) + path.sep)) throw new Error('Invalid PSP game file');
     } else if (!isRetroGameFile(requestedPath)) {
       throw new Error(`Unsupported Retro game file type. Allowed: ${retroGameExtensions.join(', ')}`);
     }
@@ -2960,9 +3058,7 @@ function resolvePkgPathForConsole(filepath, consoleType = 'ps4') {
   return requestedPath;
 }
 
-function resolvePkgPath(filepath) {
-  return resolvePkgPathForConsole(filepath, 'ps4');
-}
+
 
 function encodeRelativeUrlForRoot(rootPath, filepath) {
   return path.relative(rootPath, filepath)
@@ -3244,6 +3340,14 @@ function getRetroRemotePath(filepath) {
     throw new Error('Invalid Retro game path');
   }
 
+  if (info.retroType === 'ps2') {
+    return getPs2RemotePath(filepath);
+  }
+
+  if (info.retroType === 'psp') {
+    return `${pspGameRemoteRoot}/${toPosixRelativePath(info.relative)}`;
+  }
+
   if (info.retroType === 'ps1') {
     const relative = toPosixRelativePath(path.relative(ps1GamePath, filepath));
     return `${retroRemoteRoot}/psx/${relative}`.replace(/\/+/g, '/');
@@ -3344,63 +3448,6 @@ async function ps5UploadUploadSwitchGame(filepath, host, onProgress = null) {
     installMode: 'switchupload',
     message: `Uploaded ${path.basename(filepath)} to ${result.remotePath}`,
     game: path.basename(filepath)
-  };
-}
-
-async function ps5UploadUploadPs2Game(filepath, host, onProgress = null) {
-  const info = getPkgLibraryInfo(filepath);
-
-  if (!info || info.platform !== 'ps2') {
-    throw new Error('Invalid PS2 game path');
-  }
-
-  const ps2Name = path.basename(filepath);
-  const ps5Addr = normalizePs5UploadAddr(host);
-  const remotePath = getPs2RemotePath(filepath);
-  const remoteDir = posixDirname(remotePath);
-  const fileSize = fs.statSync(filepath).size;
-
-  await ps5UploadMkdirp(ps5Addr, remoteDir);
-
-  const start = await ps5UploadFetchJson('/api/transfer/file', {
-    method: 'POST',
-    body: JSON.stringify({
-      src: filepath,
-      dest: remotePath,
-      addr: ps5Addr,
-      tx_id: null
-    })
-  }, 30000);
-
-  const jobId = start.job_id || start.jobId || start.id || start.job;
-
-  if (!jobId) {
-    throw new Error(`PS5Upload did not return a PS2 transfer job id: ${JSON.stringify(start)}`);
-  }
-
-  if (typeof onProgress === 'function') {
-    onProgress(start, `Uploading ${ps2Name} to ${remotePath}`);
-  }
-
-  const timeoutMs = Math.max(ps5UploadInstallTimeoutMs, Math.ceil(fileSize / 1024 / 1024) * 30000);
-  const job = await ps5UploadPollJob(jobId, timeoutMs, (status) => {
-    if (typeof onProgress === 'function') {
-      onProgress(status, `Uploading ${ps2Name} to PCSX2 games`);
-    }
-  });
-
-  return {
-    ok: true,
-    installMode: 'ps2upload',
-    message: `Uploaded ${ps2Name} to ${remotePath}`,
-    game: ps2Name,
-    ps5_addr: ps5Addr,
-    source: filepath,
-    remotePath,
-    bytes: fileSize,
-    sizeLabel: formatDashboardSize(fileSize),
-    jobId,
-    job
   };
 }
 
@@ -3593,27 +3640,6 @@ async function uploadPs5sx2BiosFile(options = {}) {
   }
 }
 
-function ps4Install(filepath) {
-  return new Promise((resolve, reject) => {
-    const pkgUri = buildPublicPkgUrl(filepath);
-    const ps4ApiUri = `http://${currentPS4ipadr}:12800/api/install`;
-    const payload = JSON.stringify({ type: 'direct', packages: [pkgUri] });
-
-    execFile('curl', ['-sS', '-v', ps4ApiUri, '--data', payload], { timeout: 30000 }, (err, stdout, stderr) => {
-      if (err) {
-        return reject(new Error(`Install request failed: ${stderr || err.message}`));
-      }
-
-      resolve({
-        message: `Install request sent for ${path.basename(filepath)}`,
-        package: path.basename(filepath),
-        url: pkgUri,
-        stdout,
-        stderr
-      });
-    });
-  });
-}
 
 
 function ensurePs5PayloadDir() {
@@ -4026,7 +4052,7 @@ function getRemotePayloadLocalPath(remotePath) {
 async function getPs5RemotePayloadFiles(options = {}) {
   const addr = getPs5RemoteHost(options);
   const remoteRoot = normalizeRemoteFsPath(options.remoteRoot || ps5PayloadManagerRemoteDir || '/data/pldmgr/payloads');
-  const files = await ps5UploadListRemoteFiles(addr, remoteRoot, getAllowedPs5PayloadExtensions(), 5);
+  const files = await ps5UploadListRemoteFiles(addr, remoteRoot, getAllowedPs5PayloadExtensions(), 5, true);
 
   return {
     ok: true,
@@ -5137,7 +5163,7 @@ async function ps5UploadListDir(addr, remotePath, options = {}) {
   };
 }
 
-async function ps5UploadListRemoteFiles(addr, remoteRoot, allowedExtensions = [], maxDepth = 4) {
+async function ps5UploadListRemoteFiles(addr, remoteRoot, allowedExtensions = [], maxDepth = 4, strict = false) {
   const root = normalizeRemoteFsPath(remoteRoot);
   const allowed = new Set((allowedExtensions || []).map((item) => String(item || '').toLowerCase()).filter(Boolean));
   const results = [];
@@ -5157,7 +5183,7 @@ async function ps5UploadListRemoteFiles(addr, remoteRoot, allowedExtensions = []
     try {
       listing = await ps5UploadListDir(addr, cleanPath);
     } catch (error) {
-      if (cleanPath === root) {
+      if (strict || cleanPath === root) {
         throw error;
       }
 
@@ -5322,6 +5348,27 @@ function getPs5RemoteHost(options = {}) {
   return normalizePs5UploadAddr(host);
 }
 
+// Use the same cover choices as the server library. Match full remote paths first.
+function attachGameImages(files, platform) {
+  try {
+    const source = platform === 'switch' ? getSwitchGamesFromRoot(switchGamePath, true) : getRetroGamesForLibrary(true);
+    const paths = new Map(), names = new Map();
+    for (const dir of flattenPkgs(source)) for (const pkg of dir.pkgs) {
+      const remote = platform === 'switch' ? getSwitchRemotePath(pkg.filepath) : getRetroRemotePath(pkg.filepath);
+      const key = pkg.name.toLowerCase();
+      paths.set(remote.toLowerCase(), pkg.imgUrl);
+      names.set(key, names.has(key) ? null : pkg.imgUrl);
+    }
+    for (const file of files) {
+      file.cover = paths.get(file.path.toLowerCase()) || names.get(file.name.toLowerCase()) ||
+        encodePublicImageUrl('images', getCoverImageNameForFile(file.name));
+    }
+  } catch (error) {
+    console.warn('Unable to match remote game covers:', error.message);
+  }
+  return files;
+}
+
 async function getProsperoEdenRemoteRoms(options = {}) {
   const addr = getPs5RemoteHost(options);
   const files = await ps5UploadListRemoteFiles(addr, switchGameRemoteRoot, switchGameExtensions, 5);
@@ -5330,7 +5377,7 @@ async function getProsperoEdenRemoteRoms(options = {}) {
     ok: true,
     ps5_addr: addr,
     remoteRoot: switchGameRemoteRoot,
-    roms: files
+    roms: attachGameImages(files, 'switch')
   };
 }
 
@@ -5353,63 +5400,52 @@ async function deleteProsperoEdenRemoteRom(remotePath, options = {}) {
 function getRetroRemoteAllowedExtensions() {
   return Array.from(new Set([
     ...ps1GameExtensions,
-    ...retroGameExtensions
+    ...retroGameExtensions,
+    ...pspGameExtensions,
+    ...ps2GameExtensions
   ]));
 }
 
 async function getRetroRemoteGames(options = {}) {
   const addr = getPs5RemoteHost(options);
   const files = await ps5UploadListRemoteFiles(addr, retroRemoteRoot, getRetroRemoteAllowedExtensions(), 6);
-
-  return {
-    ok: true,
-    ps5_addr: addr,
-    remoteRoot: retroRemoteRoot,
-    games: files.map((file) => {
-      const relative = file.path.startsWith(`${retroRemoteRoot}/`)
-        ? file.path.slice(retroRemoteRoot.length + 1)
-        : file.name;
-      const system = relative.split('/').filter(Boolean)[0] || 'ROMs';
-
-      return {
-        ...file,
-        relative,
-        system
-      };
-    })
-  };
+  const root = normalizeRemoteFsPath(retroRemoteRoot);
+  const games = files.map(file => {
+    const relative = file.path.startsWith(root + '/') ? file.path.slice(root.length + 1) : file.name;
+    const parts = relative.split('/').filter(Boolean);
+    const system = parts.length > 1 ? parts[0] : 'ROMs';
+    return { ...file, relative, system: ['psp', 'ps2'].includes(system.toLowerCase()) ? system.toUpperCase() : system };
+  }).sort((a, b) => a.system.localeCompare(b.system) || a.name.localeCompare(b.name));
+  return { ok: true, ps5_addr: addr, remoteRoot: retroRemoteRoot, remoteRoots: [retroRemoteRoot], games: attachGameImages(games, 'retro'), warnings: [] };
 }
 
 async function deleteRetroRemoteGame(remotePath, options = {}) {
   const addr = getPs5RemoteHost(options);
   const target = ensureRemotePathInsideRoot(retroRemoteRoot, remotePath);
+  const extensions = getRetroRemoteAllowedExtensions();
+  if (!extensions.includes(path.posix.extname(target).toLowerCase())) {
+    throw new Error('Unsupported Retro game file type');
+  }
   const result = await ps5UploadDeletePath(addr, target, ps5FtpTimeoutMs);
-
-  return {
-    ok: true,
-    message: `Deleted ${target} from Retro ROMs`,
-    ps5_addr: addr,
-    remotePath: target,
-    opId: result.opId,
-    opStatus: result.opStatus
-  };
+  return { ok: true, message: `Deleted ${target} from Retro ROMs`,
+    ps5_addr: addr, remotePath: target, opId: result.opId, opStatus: result.opStatus };
 }
 
 async function getPs5sx2RemoteGames(options = {}) {
   const addr = getPs5RemoteHost(options);
-  const files = await ps5UploadListRemoteFiles(addr, ps2GameRemoteRoot, ps2GameExtensions, 5);
+  const files = await ps5UploadListRemoteFiles(addr, legacyPs2GameRemoteRoot, ps2GameExtensions, 5);
 
   return {
     ok: true,
     ps5_addr: addr,
-    remoteRoot: ps2GameRemoteRoot,
+    remoteRoot: legacyPs2GameRemoteRoot,
     games: files
   };
 }
 
 async function deletePs5sx2RemoteGame(remotePath, options = {}) {
   const addr = getPs5RemoteHost(options);
-  const target = ensureRemotePathInsideRoot(ps2GameRemoteRoot, remotePath);
+  const target = ensureRemotePathInsideRoot(legacyPs2GameRemoteRoot, remotePath);
   const result = await ps5UploadDeletePath(addr, target, ps5FtpTimeoutMs);
 
   return {
@@ -5606,7 +5642,7 @@ function renderPs5HomebrewPage() {
 
   <link rel="stylesheet" href="/css/desk.css?v=3">
   <link rel="stylesheet" href="/css/shell.css?v=3">
-  <link rel="stylesheet" href="/css/interface.css?v=6">
+  <link rel="stylesheet" href="/css/interface.css?v=14">
 </head>
 <body class="portal" data-theme="pkgsender">
   <div class="workspace">
@@ -5704,7 +5740,7 @@ function renderPs5HomebrewPage() {
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=8"></script>
+  <script src="/js/manager.js?v=14"></script>
 
 
   <script>
@@ -6202,11 +6238,11 @@ function renderProsperoEdenPage() {
   <link rel="stylesheet" href="/css/solid.min.css">
   <link rel="stylesheet" href="/css/desk.css?v=3">
   <link rel="stylesheet" href="/css/shell.css?v=3">
-  <link rel="stylesheet" href="/css/interface.css?v=6">
+  <link rel="stylesheet" href="/css/interface.css?v=14">
 </head>
 <body class="portal" data-theme="pkgsender">
   <div class="workspace">
-    ${navigation('switch')}
+    ${navigation('switch',false)}
     <main class="page desk manager">
       ${mobileBar}
 
@@ -6288,7 +6324,7 @@ function renderProsperoEdenPage() {
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=8"></script>
+  <script src="/js/manager.js?v=14"></script>
 
   <script>
     const statusBox = document.getElementById('statusBox');
@@ -6442,6 +6478,7 @@ function renderProsperoEdenPage() {
           deleteRom(rom);
         });
 
+        item.dataset.cover = rom.cover || '';
         romList.appendChild(item);
       });
     }
@@ -6486,7 +6523,7 @@ function renderPs5sx2Page() {
   <link rel="stylesheet" href="/css/solid.min.css">
   <link rel="stylesheet" href="/css/desk.css?v=3">
   <link rel="stylesheet" href="/css/shell.css?v=3">
-  <link rel="stylesheet" href="/css/interface.css?v=6">
+  <link rel="stylesheet" href="/css/interface.css?v=14">
 </head>
 <body class="portal" data-theme="pkgsender">
   <div class="workspace">
@@ -6562,11 +6599,11 @@ function renderPs5sx2Page() {
 
         <div class="field">
           <label>Remote games folder</label>
-          <input type="text" value="${escapeHtml(ps2GameRemoteRoot)}" readonly>
+          <input type="text" value="${escapeHtml(legacyPs2GameRemoteRoot)}" readonly>
         </div>
 
         <div class="help-box">
-          PS5Upload must be running on the PS5. Use this page to upload BIOS files and delete PS2 games from the PS5SX2 games folder.
+          Legacy PCSX2 manager: use this page for existing PCSX2 games and BIOS files. New PS2 game uploads use RetroArch; manage them in Retro.
         </div>
 
         <p class="muted">
@@ -6578,7 +6615,7 @@ function renderPs5sx2Page() {
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=8"></script>
+  <script src="/js/manager.js?v=14"></script>
 
   <script>
     const statusBox = document.getElementById('statusBox');
@@ -6769,7 +6806,7 @@ function renderPs5LinksPage() {
   <link rel="stylesheet" href="/css/solid.min.css">
   <link rel="stylesheet" href="/css/desk.css?v=3">
   <link rel="stylesheet" href="/css/shell.css?v=3">
-  <link rel="stylesheet" href="/css/interface.css?v=6">
+  <link rel="stylesheet" href="/css/interface.css?v=14">
 </head>
 <body class="portal" data-theme="pkgsender">
   <div class="workspace">
@@ -6813,7 +6850,7 @@ function renderPs5LinksPage() {
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=8"></script>
+  <script src="/js/manager.js?v=14"></script>
 
   <script>
     (function () {
@@ -6900,28 +6937,32 @@ function renderRetroManagerPage() {
   <link rel="stylesheet" href="/css/solid.min.css">
   <link rel="stylesheet" href="/css/desk.css?v=3">
   <link rel="stylesheet" href="/css/shell.css?v=3">
-  <link rel="stylesheet" href="/css/interface.css?v=6">
+  <link rel="stylesheet" href="/css/interface.css?v=14">
 </head>
 <body class="portal" data-theme="pkgsender">
   <div class="workspace">
-    ${navigation('retro')}
+    ${navigation('retro',false)}
     <main class="page desk manager">
       ${mobileBar}
 
     <section class="hero managerHero">
       <div>
         <p class="eyebrow"><i class="fa-solid fa-gamepad"></i> PlayStation 5</p>
-<h1>Retro & PS1</h1>
+<h1>Retro, PS1, PS2 &amp; PSP</h1>
         <button type="button" class="hostChip" data-view="settings"><i class="fa-solid fa-sliders"></i> <span id="hostLabel">Console settings</span></button>
 </div>
 
     </section>
     <div class="manageTabs" role="group" aria-label="Manager views">
-<button type="button" data-view="library" aria-pressed="true"><i class="fa-solid fa-layer-group"></i> Library <b id="libraryCount"></b></button>
+<button type="button" data-view="library" aria-pressed="true"><i class="fa-solid fa-layer-group"></i> On PS5 <b id="libraryCount"></b></button>
 <button type="button" data-view="settings" aria-pressed="false"><i class="fa-solid fa-gear"></i> Settings</button>
 </div>
       <div class="status" id="statusBox">Ready.</div><section data-pane="library" class="">
-      <div class="manageSearch">
+      <div class="remoteSwitch"><a class="btn secondary" href="/ps5/retro"><i class="fa-solid fa-images"></i> Library &amp; covers</a>
+<div class="viewSwitch" role="group" aria-label="View on PS5">
+<button data-layout="list" aria-label="List view"><i class="fa-solid fa-list"></i> List</button>
+<button data-layout="grid" aria-label="Grid view"><i class="fa-solid fa-border-all"></i> Grid</button></div></div>
+<link rel="stylesheet" href="/css/display.css?v=15"><script defer src="/js/console-view.js?v=15"></script><div class="manageSearch">
         <label><i class="fa-solid fa-magnifying-glass"></i><input id="managerQuery" type="search" aria-label="Search library" placeholder="Search retro games"></label>
         <select id="managerFilter" aria-label="Filter library"><option value="">All formats</option></select>
         <button class="btn secondary" id="refreshGamesBtn" type="button"><i class="fa-solid fa-rotate"></i> Refresh</button>
@@ -6937,8 +6978,7 @@ function renderRetroManagerPage() {
         <input type="hidden" id="ps5Host" value="${escapeHtml(currentPS5ipadr || '')}">
           <a class="btn secondary" href="/ps5#settings"><i class="fa-solid fa-gear"></i> Change shared PS5 address</a>
       </div>      <p class="muted">
-        View and delete installed Retro / PS1 games from <strong>${escapedRoot}</strong>.
-        PS2 games stay under the PS5SX2 manager and upload to <strong>/data/PCSX2/games</strong>.
+        View and delete installed RetroArch games from <strong>${escapedRoot}</strong>, including PSP in <strong>${escapeHtml(pspGameRemoteRoot)}</strong> and PS2 in <strong>${escapeHtml(ps2GameRemoteRoot)}</strong>.
       </p>
 </section>
 
@@ -6946,7 +6986,7 @@ function renderRetroManagerPage() {
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=8"></script>
+  <script src="/js/manager.js?v=14"></script>
 
   <script>
     const statusBox = document.getElementById('statusBox');
@@ -6992,7 +7032,8 @@ function renderRetroManagerPage() {
 
       return requestJson(url).then(function (data) {
         renderGames(data.games || []);
-        setStatus('Loaded ' + ((data.games || []).length) + ' retro game file(s).', 'success');
+        var warnings = data.warnings || [];
+        setStatus('Loaded ' + ((data.games || []).length) + ' retro game file(s).' + (warnings.length ? ' Scan warning: ' + warnings.join('; ') : ''), warnings.length ? 'error' : 'success');
       }).catch(function (error) {
         gameList.innerHTML = '<div class="empty">' + escapeText(error.message) + '</div>';
         setStatus(error.message, 'error');
@@ -7010,9 +7051,10 @@ function renderRetroManagerPage() {
       games.forEach(function (game) {
         var item = document.createElement('div');
         item.className = 'remote-item';
+        item.dataset.cover = game.cover || '';
+        item.dataset.system = game.system || 'ROMs';
         item.innerHTML =
           '<div>' +
-            '<span class="system-pill">' + escapeText(game.system || 'ROMs') + '</span>' +
             '<strong>' + escapeText(game.name) + '</strong>' +
             '<div class="muted">' + escapeText(game.sizeLabel || '') + ' · ' + escapeText(game.path || '') + '</div>' +
           '</div>' +
@@ -7031,9 +7073,9 @@ function renderRetroManagerPage() {
     function deleteGame(game) {
       var host = hostInput.value.trim();
 
-      if (!confirm('Delete "' + game.path + '" from Retro ROMs?')) return;
+      if (!confirm('Delete "' + game.path + '" from PS5?')) return;
 
-      setStatus('Deleting ' + game.name + ' from Retro ROMs...');
+      setStatus('Deleting ' + game.name + ' from PS5...');
 
       requestJson('/api/ps5/retro/games/delete', {
         method: 'POST',
@@ -7069,7 +7111,7 @@ function renderPs5PayloadPage() {
 
   <link rel="stylesheet" href="/css/desk.css?v=3">
   <link rel="stylesheet" href="/css/shell.css?v=3">
-  <link rel="stylesheet" href="/css/interface.css?v=6">
+  <link rel="stylesheet" href="/css/interface.css?v=14">
 </head>
 <body class="portal" data-theme="pkgsender">
   <div class="workspace">
@@ -7097,7 +7139,7 @@ function renderPs5PayloadPage() {
       <div class="manageSearch">
         <label><i class="fa-solid fa-magnifying-glass"></i><input id="managerQuery" type="search" aria-label="Search library" placeholder="Search saved files"></label>
         <select id="managerFilter" aria-label="Filter library">
-          <option value="">All types</option><option value="elf">ELF</option><option value="bin">BIN</option><option value="payload">Payload</option>
+          <option value="">All files</option><option value="installed">Installed</option><option value="localonly">Server only</option><option value="unknown">Unknown</option><option value="elf">ELF</option><option value="bin">BIN</option><option value="payload">Payload</option>
         </select>
         <button class="btn secondary" id="refreshBtn" type="button"><i class="fa-solid fa-rotate"></i> Refresh</button>
       </div>
@@ -7200,7 +7242,7 @@ function renderPs5PayloadPage() {
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=8"></script>
+  <script src="/js/manager.js?v=14"></script>
 
 
   <script>
@@ -7515,6 +7557,7 @@ function renderPs5PayloadPage() {
         var item = document.createElement('div');
         item.className = 'payload-item';
         item.dataset.tags = payload.name.split('.').pop().toLowerCase();
+        item.dataset.filename = payload.name;
 
         item.innerHTML =
           '<div class="payload-name">' +
@@ -7549,6 +7592,7 @@ function renderPs5PayloadPage() {
       return requestJson('/api/ps5/payloads')
         .then(function (data) {
           renderPayloads(data.payloads || []);
+          window.checkPayloadPresence();
           setStatus((data.payloads || []).length + ' saved files loaded.', 'success');
         })
         .catch(function (error) {
@@ -7571,6 +7615,7 @@ function renderPs5PayloadPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ host: host })
       }).then(function (data) {
+        window.checkPayloadPresence();
         setStatus((data.message || 'Synced to Payload Manager.') + '\\nRemote path: ' + (data.remotePath || '') + '\\nOpen: ' + (data.managerUrl || ''), 'success');
         return data;
       }).catch(function (error) {
@@ -7728,7 +7773,7 @@ function renderPs5SupportPage() {
   <link rel="stylesheet" href="/css/solid.min.css">
   <link rel="stylesheet" href="/css/desk.css?v=3">
   <link rel="stylesheet" href="/css/shell.css?v=3">
-  <link rel="stylesheet" href="/css/interface.css?v=6">
+  <link rel="stylesheet" href="/css/interface.css?v=14">
 </head>
 <body class="portal" data-theme="pkgsender">
   <div class="workspace">
@@ -7820,7 +7865,7 @@ function renderPs5SupportPage() {
   </div>
   <script src="/js/navigation.js?v=5"></script>
   <script src="/js/interface.js?v=5"></script>
-  <script src="/js/manager.js?v=8"></script>
+  <script src="/js/manager.js?v=14"></script>
 
   <script>
     const qs = (id) => document.getElementById(id);
@@ -7897,6 +7942,7 @@ function escapeHtml(value) {
 function getCoverPlatform(pkg) {
   const platform = String(pkg?.platform || '').toLowerCase();
   if (platform === 'retro' && (pkg?.pkgUrlPrefix === 'ps1' || pkg?.retroSystem === 'psx')) return 'ps1';
+  if (platform === 'retro' && (pkg?.pkgUrlPrefix === 'ps2' || pkg?.retroSystem === 'ps2')) return 'ps2';
   return platform || 'ps4';
 }
 
@@ -7905,15 +7951,15 @@ function getMissingCovers(dirs, platformFilter = 'all') {
   const addedFolderThumbs = new Set();
   const addedImageTargets = new Set();
   const selected = String(platformFilter || 'all').toLowerCase();
-  const allowed = new Set(['verified', 'all', 'ps1', 'ps2', 'ps4', 'ps5', 'switch', 'retro']);
+  const allowed = new Set(['verified', 'all', 'ps1', 'ps2', 'ps3', 'ps4', 'ps5', 'switch', 'retro']);
   if (!allowed.has(selected)) throw new Error(`Invalid cover platform: ${selected}`);
 
   dirs.forEach((dir) => {
-    const pkgs = dir.pkgs.filter(pkg => selected === 'verified' ? pkg.artworkId : selected === 'all' || getCoverPlatform(pkg) === selected);
+    const pkgs = dir.pkgs.filter(pkg => selected === 'verified' ? pkg.artworkId : selected === 'all' || (selected === 'retro' && pkg.platform === 'retro') || getCoverPlatform(pkg) === selected);
     if (!pkgs.length) return;
     const firstPkg = pkgs[0];
 
-    if (!dir.hasPick && firstPkg === dir.pkgs[0] && !imageExistsWithLegacyAlias(thumbnailImagesPath, dir.folderThumbname) && !addedFolderThumbs.has(dir.root)) {
+    if (!['switch','ps3'].includes(firstPkg.platform) && !dir.hasPick && firstPkg === dir.pkgs[0] && !imageExistsWithLegacyAlias(thumbnailImagesPath, dir.folderThumbname) && !addedFolderThumbs.has(dir.root)) {
       missing.push({
         type: 'thumbnail',
         artworkId: firstPkg.artworkId,
@@ -7932,11 +7978,13 @@ function getMissingCovers(dirs, platformFilter = 'all') {
     }
 
     pkgs.forEach((pkg) => {
-      if (!pkg.hasPick && !imageExistsWithLegacyAlias(coverImagesPath, pkg.imgname) && !addedImageTargets.has(pkg.imgname.toLowerCase())) {
+      if (!pkg.hasPick && !pkg.nativeImage && !imageExistsWithLegacyAlias(coverImagesPath, pkg.imgname) && !addedImageTargets.has(pkg.imgname.toLowerCase())) {
         addedImageTargets.add(pkg.imgname.toLowerCase());
         missing.push({
           type: 'image',
           artworkId: pkg.artworkId,
+          ps3Serial: pkg.ps3Package && !/(?:NP[A-Z]{2}|B[CL][A-Z]{2})[-_ ]?\d{5}/i.test(pkg.name)
+            ? ps3Library.packageTitleId(pkg.relativePath) : undefined,
           platform: getCoverPlatform(pkg),
           retroSystem: pkg.retroSystem || '',
           root: dir.root,
@@ -8205,7 +8253,8 @@ function canonicalCoverTitle(value) {
 function buildCoverSourceTitle(pkg) {
   const platform = getCoverPlatform(pkg);
   const name = cleanMultiplatformCoverTitle(pkg.name || '');
-  if (['ps1', 'ps2', 'retro', 'switch'].includes(platform)) {
+  if (platform==='ps3'||platform==='switch') return require('./platform-title')(pkg,cleanMultiplatformCoverTitle);
+  if (['ps1', 'ps2','ps3', 'retro', 'switch'].includes(platform)) {
     return name || cleanCoverSearchTitle(pkg.root || '');
   }
   return buildSearchTitle(pkg.root || '', pkg.name || '');
@@ -8385,10 +8434,7 @@ async function findCoverUrlForPlatform(titleId, coverMap, item) {
     return null;
   };
 
-  if (platform === 'switch') {
-    const match = await trySource(() => findCoverUrlFromSteamGridDB(item));
-    return match || { url: null, reason: reasons.join('; ') };
-  }
+  if (['ps3','switch'].includes(platform)) return coverPicker.automaticCover(item);
   if (platform === 'ps1' || platform === 'ps2' || platform === 'retro') {
     const libretro = await trySource(() => findCoverUrlFromLibretro(item));
     if (libretro) return libretro;
@@ -9127,8 +9173,11 @@ async function downloadImageToFolder(imageUrl, imgname, targetDir) {
     throw new Error(`Cover download was not a recognized JPEG/PNG/WebP image (${contentType || 'unknown content type'})`);
   }
 
-  fs.mkdirSync(targetDir, { recursive: true });
+  return saveArtwork(buffer,imgname,targetDir);
+}
 
+function saveArtwork(buffer,imgname,targetDir){
+  fs.mkdirSync(targetDir, { recursive: true });
   const originalName = safeLocalImageFilename(imgname);
   const actualExtension = buffer[0] === 0x89 ? '.png'
     : buffer[0] === 0xff ? '.jpg' : '.webp';
